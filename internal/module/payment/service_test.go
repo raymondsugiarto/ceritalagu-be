@@ -104,14 +104,14 @@ func (r *memOrders) usage(voucherID, userID string, now time.Time) (total, byUse
 	}
 	return total, byUser
 }
-func (r *memOrders) CreateWithVoucher(_ context.Context, o Order, quota int, now time.Time) error {
+func (r *memOrders) CreateWithVoucher(_ context.Context, o Order, v pricing.Voucher, now time.Time) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	total, byUser := r.usage(o.VoucherID, o.UserID, now)
-	if byUser > 0 {
+	if byUser > 0 && v.Type != pricing.VoucherAffiliate {
 		return ErrVoucherUsed
 	}
-	if total >= int64(quota) {
+	if !v.Unlimited() && total >= int64(v.Quota) {
 		return ErrVoucherExhausted
 	}
 	r.m[o.ID] = o
@@ -199,6 +199,9 @@ func newFixture(t *testing.T) fixture {
 	price := &fakePricing{p: pricing.Prices{Normal: 99000, Sale: 49000, MinPayable: 10000}, vouchers: map[string]pricing.Voucher{
 		"HEMAT10": {ID: "v1", Code: "HEMAT10", DiscountAmount: 10000, Quota: 2, IsActive: true},
 		"GEDE":    {ID: "v2", Code: "GEDE", DiscountAmount: 60000, Quota: 1, IsActive: true},
+		// Affiliate code of user u9 (see rina in affiliate_test.go): reusable, no quota.
+		"RINA": {ID: "v3", Code: "RINA", Type: pricing.VoucherAffiliate, AffiliateID: "a1", DiscountAmount: 5000,
+			Quota: 0, IsActive: true},
 	}}
 	repo := &memOrders{m: map[string]Order{}}
 	svc := NewService(repo, songs, users, price, gw,

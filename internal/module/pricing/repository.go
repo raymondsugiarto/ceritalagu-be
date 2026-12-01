@@ -28,7 +28,9 @@ type voucherRow struct {
 	Code           string         `gorm:"column:code"`
 	DiscountAmount int64          `gorm:"column:discount_amount"`
 	Quota          int            `gorm:"column:quota"`
-	ExpiresAt      time.Time      `gorm:"column:expires_at"`
+	ExpiresAt      *time.Time     `gorm:"column:expires_at"` // NULL: never expires (affiliate vouchers)
+	Type           string         `gorm:"column:type"`
+	AffiliateID    *string        `gorm:"column:affiliate_id"`
 	IsActive       bool           `gorm:"column:is_active"`
 	IsPublic       bool           `gorm:"column:is_public"`
 	Used           int64          `gorm:"column:used;->"` // read-only: computed in ListVouchers
@@ -91,11 +93,15 @@ func (r *GormRepository) SavePrices(ctx context.Context, p Prices, at time.Time)
 const usedExpr = `(SELECT COUNT(*) FROM payment_order o WHERE o.voucher_id = voucher.id AND o.deleted_at IS NULL
   AND (o.status = 'paid' OR (o.status = 'pending' AND o.expires_at > ?))) AS used`
 
-// ListVouchers returns every live voucher, newest first, with its usage at now.
-func (r *GormRepository) ListVouchers(ctx context.Context, now time.Time) ([]Voucher, error) {
+// ListVouchers returns the live vouchers of type typ (all when typ is empty), newest first, with
+// their usage at now.
+func (r *GormRepository) ListVouchers(ctx context.Context, now time.Time, typ VoucherType) ([]Voucher, error) {
 	var rows []voucherRow
-	if err := r.db.WithContext(ctx).Model(&voucherRow{}).Select("voucher.*, "+usedExpr, now).
-		Order("created_at DESC").Find(&rows).Error; err != nil {
+	q := r.db.WithContext(ctx).Model(&voucherRow{}).Select("voucher.*, "+usedExpr, now)
+	if typ != "" {
+		q = q.Where("voucher.type = ?", string(typ))
+	}
+	if err := q.Order("created_at DESC").Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("select vouchers: %w", err)
 	}
 	out := make([]Voucher, len(rows))
@@ -138,10 +144,45 @@ func (r *GormRepository) CreateVoucher(ctx context.Context, v Voucher) error {
 	return nil
 }
 
+// CreateVoucherTx inserts v inside tx (affiliate approval creates the voucher with the affiliate).
+func (r *GormRepository) CreateVoucherTx(tx *gorm.DB, v Voucher) error {
+	if err := tx.Create(fromVoucher(v)).Error; err != nil {
+		return fmt.Errorf("insert voucher: %w", err)
+	}
+	return nil
+}
+
+// SetVoucherActiveTx switches a voucher on or off inside tx (suspending an affiliate turns its code off).
+func (r *GormRepository) SetVoucherActiveTx(tx *gorm.DB, id string, active bool, at time.Time) error {
+	res := tx.Model(&voucherRow{}).Where("id = ?", id).
+		Updates(map[string]any{"is_active": active, "updated_at": at})
+	if res.Error != nil {
+		return fmt.Errorf("set voucher %s active: %w", id, res.Error)
+	}
+	if res.RowsAffected == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// SetVoucherDiscount changes only discount_amount and updated_at, so a stale read elsewhere can never
+// switch a voucher on or change its quota or expiry (the affiliate module owns its vouchers' discount).
+func (r *GormRepository) SetVoucherDiscount(ctx context.Context, id string, amount int64, at time.Time) error {
+	res := r.db.WithContext(ctx).Model(&voucherRow{}).Where("id = ?", id).
+		Updates(map[string]any{"discount_amount": amount, "updated_at": at})
+	if res.Error != nil {
+		return fmt.Errorf("set voucher %s discount: %w", id, res.Error)
+	}
+	if res.RowsAffected == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // UpdateVoucher saves the editable fields of v.
 func (r *GormRepository) UpdateVoucher(ctx context.Context, v Voucher) error {
 	res := r.db.WithContext(ctx).Model(&voucherRow{}).Where("id = ?", v.ID).Updates(map[string]any{
-		"discount_amount": v.DiscountAmount, "quota": v.Quota, "expires_at": v.ExpiresAt,
+		"discount_amount": v.DiscountAmount, "quota": v.Quota, "expires_at": expiresPtr(v.ExpiresAt),
 		"is_active": v.IsActive, "is_public": v.IsPublic, "updated_at": v.UpdatedAt,
 	})
 	if res.Error != nil {
@@ -178,16 +219,42 @@ func (r *GormRepository) first(ctx context.Context, where string, arg any) (Vouc
 	return m.toVoucher(), nil
 }
 
+// expiresPtr maps the domain's zero time to NULL.
+func expiresPtr(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	return &t
+}
+
 func fromVoucher(v Voucher) *voucherRow {
+	typ := v.Type
+	if typ == "" {
+		typ = VoucherManual
+	}
+	var aff *string
+	if v.AffiliateID != "" {
+		aff = &v.AffiliateID
+	}
 	return &voucherRow{ID: v.ID, Code: v.Code, DiscountAmount: v.DiscountAmount, Quota: v.Quota,
-		ExpiresAt: v.ExpiresAt, IsActive: v.IsActive, IsPublic: v.IsPublic,
-		CreatedAt: v.CreatedAt, UpdatedAt: v.UpdatedAt}
+		ExpiresAt: expiresPtr(v.ExpiresAt), Type: string(typ), AffiliateID: aff,
+		IsActive: v.IsActive, IsPublic: v.IsPublic, CreatedAt: v.CreatedAt, UpdatedAt: v.UpdatedAt}
 }
 
 func (m voucherRow) toVoucher() Voucher {
-	return Voucher{ID: m.ID, Code: m.Code, DiscountAmount: m.DiscountAmount, Quota: m.Quota,
-		ExpiresAt: m.ExpiresAt, IsActive: m.IsActive, IsPublic: m.IsPublic, Used: m.Used,
+	v := Voucher{ID: m.ID, Code: m.Code, DiscountAmount: m.DiscountAmount, Quota: m.Quota,
+		Type: VoucherType(m.Type), IsActive: m.IsActive, IsPublic: m.IsPublic, Used: m.Used,
 		CreatedAt: m.CreatedAt, UpdatedAt: m.UpdatedAt}
+	if v.Type == "" { // rows from before the type column
+		v.Type = VoucherManual
+	}
+	if m.ExpiresAt != nil {
+		v.ExpiresAt = *m.ExpiresAt
+	}
+	if m.AffiliateID != nil {
+		v.AffiliateID = *m.AffiliateID
+	}
+	return v
 }
 
 var _ Store = (*GormRepository)(nil)

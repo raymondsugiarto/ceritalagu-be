@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/yourorg/music-api/internal/apperror"
+	"github.com/yourorg/music-api/internal/module/affiliate"
 	"github.com/yourorg/music-api/internal/module/guest"
 	"github.com/yourorg/music-api/internal/module/notification"
 	"github.com/yourorg/music-api/internal/module/payment/doku"
@@ -33,7 +34,9 @@ type Repository interface {
 	OpenForSong(ctx context.Context, songID string, now time.Time) (Order, error)
 	MarkPaid(ctx context.Context, id, method string, payload map[string]any, at time.Time) (bool, error)
 	CountPaid(ctx context.Context, userID string) (int64, error)
-	CreateWithVoucher(ctx context.Context, o Order, quota int, now time.Time) error
+	// CreateWithVoucher inserts o under a lock on voucher v, re-checking v's limits (ErrVoucherUsed,
+	// ErrVoucherExhausted): affiliate vouchers skip the once-per-user rule, unlimited ones the quota.
+	CreateWithVoucher(ctx context.Context, o Order, v pricing.Voucher, now time.Time) error
 	VoucherUsage(ctx context.Context, voucherID, userID string, now time.Time) (total, byUser int64, err error)
 }
 
@@ -69,6 +72,12 @@ type Receipts interface {
 	PaymentSucceeded(ctx context.Context, o notification.PaidOrder) error
 }
 
+// Affiliates blocks self-use of affiliate codes and records commissions (affiliate.Service). Optional.
+type Affiliates interface {
+	OwnerOf(ctx context.Context, affiliateID string) (user.User, error)
+	Earn(ctx context.Context, in affiliate.EarnInput) error
+}
+
 // receiptTimeout bounds the background send (Brevo retries included).
 const receiptTimeout = 2 * time.Minute
 
@@ -81,15 +90,16 @@ type Settings struct {
 
 // Service holds the checkout rules.
 type Service struct {
-	repo     Repository
-	songs    Songs
-	users    Users
-	pricing  Pricing
-	gateway  Gateway
-	receipts Receipts
-	cfg      Settings
-	log      *slog.Logger
-	now      func() time.Time
+	repo       Repository
+	songs      Songs
+	users      Users
+	pricing    Pricing
+	gateway    Gateway
+	receipts   Receipts
+	affiliates Affiliates
+	cfg        Settings
+	log        *slog.Logger
+	now        func() time.Time
 }
 
 // NewService builds the service. gateway may be nil: checkout then answers 503.
@@ -101,6 +111,12 @@ func NewService(repo Repository, songs Songs, users Users, prices Pricing, gatew
 // WithReceipts turns on the "payment succeeded" email. nil leaves it off.
 func (s *Service) WithReceipts(r Receipts) *Service {
 	s.receipts = r
+	return s
+}
+
+// WithAffiliates turns on the affiliate self-use check and commissions. nil leaves them off.
+func (s *Service) WithAffiliates(a Affiliates) *Service {
+	s.affiliates = a
 	return s
 }
 
@@ -189,9 +205,61 @@ func (s *Service) quote(ctx context.Context, v guest.Visitor, songID, voucherCod
 			return quote{}, err
 		}
 		q.voucher = &vc
+		if err := s.checkSelfUse(ctx, buyer, vc); err != nil {
+			return quote{}, err
+		}
 	}
 	q.discount, q.total = pricing.Quote(p, q.voucher)
 	return q, nil
+}
+
+var errSelfUse = apperror.BadRequest("Kode ini milikmu sendiri, tidak bisa dipakai.").WithReason(apperror.ReasonAffiliateSelfUse)
+
+// checkSelfUse rejects an affiliate code used by its own affiliate: the same account, or another
+// account with the same email or phone. Off when affiliates are not wired.
+func (s *Service) checkSelfUse(ctx context.Context, buyer user.User, v pricing.Voucher) error {
+	if v.Type != pricing.VoucherAffiliate || s.affiliates == nil {
+		return nil
+	}
+	owner, err := s.affiliates.OwnerOf(ctx, v.AffiliateID)
+	if isNotFound(err) {
+		// Nobody behind the code to compare with; the voucher itself is still usable.
+		s.log.Warn("affiliate voucher without owner", "voucher_id", v.ID, "affiliate_id", v.AffiliateID)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if sameUser(owner, buyer) {
+		return errSelfUse
+	}
+	return nil
+}
+
+// sameUser reports whether a and b are one person: same id, same email (case-insensitive) or same
+// phone (Indonesian prefixes +62 / 62 / 0 ignored). Empty values never match.
+func sameUser(a, b user.User) bool {
+	if a.ID != "" && a.ID == b.ID {
+		return true
+	}
+	if ea, eb := strings.ToLower(strings.TrimSpace(a.Email)), strings.ToLower(strings.TrimSpace(b.Email)); ea != "" && ea == eb {
+		return true
+	}
+	pa, pb := phoneKey(a.Phone), phoneKey(b.Phone)
+	return pa != "" && pa == pb
+}
+
+// phoneKey is the national part of a phone number: "+62 812-3456", "628123456" and "08123456" all
+// give "8123456".
+func phoneKey(p string) string {
+	p = strings.TrimPrefix(user.NormalizePhone(p), "+")
+	switch {
+	case strings.HasPrefix(p, "62"):
+		p = p[2:]
+	case strings.HasPrefix(p, "0"):
+		p = p[1:]
+	}
+	return p
 }
 
 // checkVoucherLimits reports quota and per-user limits without locking (the final check is in
@@ -202,7 +270,16 @@ func (s *Service) checkVoucherLimits(ctx context.Context, q quote, held int64, n
 	if err != nil {
 		return apperror.Internal(err)
 	}
-	return voucherLimitErr(byUser-held > 0, total-held >= int64(q.voucher.Quota))
+	return voucherLimits(*q.voucher, total-held, byUser-held)
+}
+
+// voucherLimits applies the voucher rules to its live uses (total, and by this buyer). Manual
+// vouchers: once per buyer, up to quota. Affiliate vouchers are reusable by the same buyer, and
+// unlimited when quota is 0.
+func voucherLimits(v pricing.Voucher, total, byUser int64) error {
+	used := byUser > 0 && v.Type != pricing.VoucherAffiliate
+	exhausted := !v.Unlimited() && total >= int64(v.Quota)
+	return voucherLimitErr(used, exhausted)
 }
 
 func voucherLimitErr(used, exhausted bool) error {
@@ -217,13 +294,13 @@ func voucherLimitErr(used, exhausted bool) error {
 
 // Checkout opens (or reuses) a DOKU payment page for the visitor's song, with an optional voucher.
 func (s *Service) Checkout(ctx context.Context, v guest.Visitor, songID, voucherCode string) (CheckoutOutput, error) {
-	if s.gateway == nil {
-		return CheckoutOutput{}, errDisabled
-	}
 	now := s.now()
 	q, err := s.quote(ctx, v, songID, voucherCode, now)
 	if err != nil {
 		return CheckoutOutput{}, err
+	}
+	if s.gateway == nil && q.total > 0 {
+		return CheckoutOutput{}, errDisabled
 	}
 	sg, buyer := q.song, q.buyer
 
@@ -267,7 +344,7 @@ func (s *Service) Checkout(ctx context.Context, v guest.Visitor, songID, voucher
 	}
 	if q.voucher != nil {
 		o.VoucherID, o.VoucherCode = q.voucher.ID, q.voucher.Code
-		err = s.repo.CreateWithVoucher(ctx, o, q.voucher.Quota, now)
+		err = s.repo.CreateWithVoucher(ctx, o, *q.voucher, now)
 		if lim := voucherLimitErr(errors.Is(err, ErrVoucherUsed), errors.Is(err, ErrVoucherExhausted)); lim != nil {
 			return CheckoutOutput{}, lim
 		}
@@ -280,6 +357,20 @@ func (s *Service) Checkout(ctx context.Context, v guest.Visitor, songID, voucher
 	// Starting a checkout is strong buying intent.
 	if err := s.users.Promote(ctx, buyer.ID, user.TypeProspect); err != nil {
 		s.log.Warn("promote buyer to prospect", "user_id", buyer.ID, "err", err)
+	}
+
+	// A fully discounted order owes nothing: settle it here instead of sending the buyer to DOKU.
+	// PaymentURL is the result page, so the client's redirect still lands on the unlocked song.
+	if o.Amount == 0 {
+		o.PaymentURL = s.returnURL(sg.ID, o.ID)
+		o, err = s.apply(ctx, o, doku.StatusResult{Status: doku.StatusSuccess, Channel: "FREE"}, false)
+		if err != nil {
+			return CheckoutOutput{}, err
+		}
+		if err := s.repo.Update(ctx, o); err != nil {
+			return CheckoutOutput{}, apperror.Internal(err)
+		}
+		return toCheckoutOutput(o), nil
 	}
 
 	item := "Full lagu: " + sg.Title
@@ -395,9 +486,17 @@ func (s *Service) apply(ctx context.Context, o Order, st doku.StatusResult, from
 			return o, err
 		}
 		// Only the call that flipped the order to paid sends the receipt: the notification and the
-		// status check both land here, and either may repeat.
+		// status check both land here, and either may repeat. It goes before the commission, whose
+		// failure must not lose it (retries arrive with changed == false).
 		if changed {
 			s.sendReceipt(ctx, o, st.Channel, now)
+		}
+		// The commission is idempotent per order, so it runs on every SUCCESS like fulfil: a first
+		// attempt that failed heals on the next notification or status check. Only DOKU's
+		// notification fails on it (DOKU retries); the customer's status check still shows the paid
+		// order.
+		if err := s.earn(ctx, o, now); err != nil && fromNotification {
+			return o, err
 		}
 	case doku.StatusFailed, doku.StatusExpired, doku.StatusTimeout:
 		if o.Status != StatusPending {
@@ -416,6 +515,24 @@ func (s *Service) apply(ctx context.Context, o Order, st doku.StatusResult, from
 		}
 	}
 	return o, nil
+}
+
+// earn records the affiliate commission of a paid order that used a voucher (a no-op for manual
+// vouchers). A failure is logged and returned as 500; apply passes it on only to DOKU.
+func (s *Service) earn(ctx context.Context, o Order, now time.Time) error {
+	if s.affiliates == nil || o.VoucherID == "" {
+		return nil
+	}
+	paidAt := now
+	if o.PaidAt != nil {
+		paidAt = *o.PaidAt
+	}
+	in := affiliate.EarnInput{OrderID: o.ID, VoucherID: o.VoucherID, Amount: o.Amount, PaidAt: paidAt}
+	if err := s.affiliates.Earn(ctx, in); err != nil {
+		s.log.Error("affiliate commission failed", "order_id", o.ID, "voucher_id", o.VoucherID, "err", err)
+		return apperror.Internal(fmt.Errorf("affiliate commission for order %s: %w", o.ID, err))
+	}
+	return nil
 }
 
 // sendReceipt emails the buyer in the background: a slow or failing mail provider must not hold

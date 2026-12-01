@@ -34,6 +34,12 @@ const (
 	ReasonContactDetailsMissing = "contact_details_missing"
 	ReasonAccountDisabled       = "account_disabled"
 
+	// Affiliate program.
+	ReasonAffiliateCodeTaken = "affiliate_code_taken"
+	ReasonAffiliateExists    = "affiliate_exists"
+	ReasonAffiliateClosed    = "affiliate_registration_closed"
+	ReasonAffiliateSelfUse   = "affiliate_self_use"
+
 	// Song generation.
 	ReasonDailyQuotaExceeded     = "daily_quota_exceeded"
 	ReasonRegenerateLimitReached = "regenerate_limit_reached"

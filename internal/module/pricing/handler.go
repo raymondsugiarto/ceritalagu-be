@@ -24,7 +24,7 @@ func NewHandler(svc *Service, auth fiber.Handler, actor func(c fiber.Ctx) string
 //
 //	GET    /api/v1/admin/pricing            normal, sale and minimum price (super_admin)
 //	PUT    /api/v1/admin/pricing            save them
-//	GET    /api/v1/admin/vouchers           every voucher with usage
+//	GET    /api/v1/admin/vouchers           vouchers with usage (?type=manual|affiliate, default all)
 //	POST   /api/v1/admin/vouchers           add a voucher
 //	PATCH  /api/v1/admin/vouchers/:id       partial update (code is fixed)
 //	DELETE /api/v1/admin/vouchers/:id       archive (soft delete)
@@ -61,7 +61,11 @@ func (h *Handler) updatePrices(c fiber.Ctx) error {
 }
 
 func (h *Handler) listVouchers(c fiber.Ctx) error {
-	out, err := h.svc.ListVouchers(c.Context())
+	typ := VoucherType(c.Query("type"))
+	if typ != "" && typ != VoucherManual && typ != VoucherAffiliate {
+		return apperror.BadRequest("type must be manual or affiliate")
+	}
+	out, err := h.svc.ListVouchers(c.Context(), typ)
 	if err != nil {
 		return err
 	}

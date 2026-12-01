@@ -28,12 +28,14 @@ func (m *memStore) SavePrices(_ context.Context, p Prices, _ time.Time) error {
 	m.prices = &p
 	return nil
 }
-func (m *memStore) ListVouchers(context.Context, time.Time) ([]Voucher, error) {
+func (m *memStore) ListVouchers(_ context.Context, _ time.Time, typ VoucherType) ([]Voucher, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := make([]Voucher, 0, len(m.vouchers))
 	for _, v := range m.vouchers {
-		out = append(out, v)
+		if typ == "" || v.Type == typ {
+			out = append(out, v)
+		}
 	}
 	return out, nil
 }
@@ -265,5 +267,83 @@ func TestVoucherIsPublicFlagRoundTrips(t *testing.T) {
 	}
 	if out.IsPublic {
 		t.Fatalf("out = %+v, want is_public off", out)
+	}
+}
+
+func TestUsableVoucher_AffiliateNoExpiry(t *testing.T) {
+	s, st := newSvc()
+	st.vouchers["a1"] = Voucher{ID: "a1", Code: "AFF1", Type: VoucherAffiliate, IsActive: true}
+	if v, err := s.UsableVoucher(context.Background(), "aff1", now); err != nil || v.ID != "a1" {
+		t.Fatalf("UsableVoucher = %+v, %v; want a1, nil", v, err)
+	}
+}
+
+func TestUsableVoucher_ManualZeroExpiryIsExpired(t *testing.T) {
+	s, st := newSvc()
+	st.vouchers["m1"] = Voucher{ID: "m1", Code: "MAN1", Type: VoucherManual, IsActive: true}
+	_, err := s.UsableVoucher(context.Background(), "MAN1", now)
+	var ae *apperror.Error
+	if !errors.As(err, &ae) || ae.Reason != apperror.ReasonVoucherExpired {
+		t.Fatalf("err = %v, want reason %q", err, apperror.ReasonVoucherExpired)
+	}
+}
+
+func TestListVouchers_FiltersByType(t *testing.T) {
+	s, st := newSvc()
+	st.vouchers["m1"] = Voucher{ID: "m1", Code: "MAN1", Type: VoucherManual, IsActive: true, ExpiresAt: now.Add(time.Hour), Quota: 1}
+	st.vouchers["a1"] = Voucher{ID: "a1", Code: "AFF1", Type: VoucherAffiliate, IsActive: true}
+	got, err := s.ListVouchers(context.Background(), VoucherAffiliate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Type != VoucherAffiliate {
+		t.Fatalf("got %+v, want one affiliate voucher", got)
+	}
+	if all, _ := s.ListVouchers(context.Background(), ""); len(all) != 2 {
+		t.Fatalf("all = %d, want 2", len(all))
+	}
+}
+
+func TestCreateVoucher_AlwaysManual(t *testing.T) {
+	s, _ := newSvc()
+	out, err := s.CreateVoucher(context.Background(), "a1", CreateVoucherInput{Code: "hemat", DiscountAmount: 5000, Quota: 3, ExpiresAt: now.Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Type != VoucherManual {
+		t.Fatalf("Type = %q, want manual", out.Type)
+	}
+}
+
+func TestVoucherStatus_AffiliateUnlimitedNeverExhausted(t *testing.T) {
+	v := Voucher{ID: "a1", Code: "AFF1", Type: VoucherAffiliate, IsActive: true, Quota: 0, Used: 50, AffiliateID: "af1"}
+	out := toVoucherOutput(v, now)
+	if out.Status != VoucherActive || out.Remaining != -1 || out.AffiliateID != "af1" || out.Type != VoucherAffiliate {
+		t.Fatalf("out = %+v, want active, remaining -1", out)
+	}
+}
+
+func TestExpired(t *testing.T) {
+	if (Voucher{Type: VoucherAffiliate, ExpiresAt: now.Add(-time.Hour)}).Expired(now) != true {
+		t.Fatal("affiliate with past expiry must be expired")
+	}
+	if (Voucher{Type: VoucherManual, ExpiresAt: now.Add(time.Hour)}).Expired(now) {
+		t.Fatal("future expiry must not be expired")
+	}
+}
+
+func TestAffiliateVoucherIsNotEditableHere(t *testing.T) {
+	s, st := newSvc()
+	ctx := context.Background()
+	st.vouchers["av"] = Voucher{ID: "av", Code: "RINA", Type: VoucherAffiliate, DiscountAmount: 10000, IsActive: true}
+	no := false
+	if _, err := s.UpdateVoucher(ctx, "a1", "av", UpdateVoucherInput{IsActive: &no}); status(err) != http.StatusConflict {
+		t.Fatalf("update: %v", err)
+	}
+	if err := s.ArchiveVoucher(ctx, "a1", "av"); status(err) != http.StatusConflict {
+		t.Fatalf("archive: %v", err)
+	}
+	if v, ok := st.vouchers["av"]; !ok || !v.IsActive {
+		t.Fatalf("voucher changed: %+v %v", v, ok)
 	}
 }

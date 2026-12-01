@@ -15,7 +15,6 @@ var (
 	codeToken = regexp.MustCompile(`\p{L}[_]\p{L}|\p{L}\.\p{L}`)
 	wordRe    = regexp.MustCompile(`[\p{L}']+`)
 )
-
 // englishMarkers are common English words that are never Indonesian words, so finding them in
 // Indonesian lyrics means the model switched language mid-song ("thank you for everything").
 var englishMarkers = map[string]bool{
@@ -36,22 +35,12 @@ func CheckLyricsLanguage(provider, lyrics, lang string) error {
 	fail := func(msg string) error {
 		return &Error{Kind: KindInvalidOutput, Provider: provider, Message: msg}
 	}
+	// The script check runs on the raw lyrics: section tags are stripped only for the word check,
+	// so a foreign script hidden inside a tag ("[Verse 1 副歌]") is still caught.
+	if err := checkScript(provider, lyrics); err != nil {
+		return err
+	}
 	body := sectionTag.ReplaceAllString(lyrics, " ")
-
-	var foreign []rune
-	seen := map[rune]bool{}
-	for _, r := range body {
-		if unicode.IsLetter(r) && !unicode.Is(unicode.Latin, r) && !seen[r] {
-			seen[r] = true
-			foreign = append(foreign, r)
-		}
-	}
-	if len(foreign) > 0 {
-		return fail(fmt.Sprintf("lyrics contain non-Latin characters %q (expected %s only)", string(foreign[:min(len(foreign), 10)]), lang))
-	}
-	if m := codeToken.FindString(body); m != "" {
-		return fail(fmt.Sprintf("lyrics contain a code-like token near %q", m))
-	}
 	if lang != "id" {
 		return nil
 	}
@@ -71,4 +60,34 @@ func CheckLyricsLanguage(provider, lyrics, lang string) error {
 		return fail("Indonesian lyrics contain English words: " + strings.Join(words, ", "))
 	}
 	return nil
+}
+
+// checkScript rejects text that is not written in Latin script and text with code-like glitch
+// tokens. It is language-independent: both Indonesian and English songs must be Latin, so a stray
+// Chinese, Japanese or Korean character is always a model slip worth retrying.
+func checkScript(provider, text string) error {
+	fail := func(msg string) error {
+		return &Error{Kind: KindInvalidOutput, Provider: provider, Message: msg}
+	}
+	var foreign []rune
+	seen := map[rune]bool{}
+	for _, r := range text {
+		if unicode.IsLetter(r) && !unicode.Is(unicode.Latin, r) && !seen[r] {
+			seen[r] = true
+			foreign = append(foreign, r)
+		}
+	}
+	if len(foreign) > 0 {
+		return fail(fmt.Sprintf("text contains non-Latin characters %q (Latin script only)", string(foreign[:min(len(foreign), 10)])))
+	}
+	if m := codeToken.FindString(text); m != "" {
+		return fail(fmt.Sprintf("text contains a code-like token near %q", m))
+	}
+	return nil
+}
+
+// CheckTitleLanguage verifies the title is Latin script and free of code-like tokens. The title is
+// shown next to the song everywhere, so it needs the same script check as the lyrics.
+func CheckTitleLanguage(provider, title string) error {
+	return checkScript(provider, title)
 }

@@ -21,6 +21,7 @@ import (
 	"github.com/yourorg/music-api/internal/logger"
 	"github.com/yourorg/music-api/internal/mail"
 	"github.com/yourorg/music-api/internal/module/admin"
+	"github.com/yourorg/music-api/internal/module/affiliate"
 	"github.com/yourorg/music-api/internal/module/aiprovider"
 	"github.com/yourorg/music-api/internal/module/aiprovider/lyria"
 	"github.com/yourorg/music-api/internal/module/aiprovider/minimax"
@@ -140,12 +141,17 @@ func serve(ctx context.Context) error {
 	}
 	log.Info("payment", "gateway", "doku", "enabled", gateway != nil, "base_url", cfg.Payment.Doku.BaseURL)
 	// Prices are edited by admins (setting song_pricing); payment.unlockPrice is the default until then.
-	pricingSvc := pricing.NewService(pricing.NewGormRepository(gdb), audit.NewGormRecorder(gdb),
+	pricingRepo := pricing.NewGormRepository(gdb)
+	pricingSvc := pricing.NewService(pricingRepo, audit.NewGormRecorder(gdb),
 		pricing.Prices{Normal: cfg.Payment.UnlockPrice, Sale: cfg.Payment.UnlockPrice, MinPayable: pricing.DefaultMinPayable})
-	paymentSvc := payment.NewService(payment.NewGormRepository(gdb), songSvc, userRepo, pricingSvc, gateway, payment.Settings{
+	paymentRepo := payment.NewGormRepository(gdb)
+	affiliateSvc := affiliate.NewService(affiliate.NewGormRepository(gdb, pricingRepo), pricingRepo, userRepo,
+		audit.NewGormRecorder(gdb), mailer, cfg.Notification.SiteURL, log).WithOrderRefs(paymentRepo)
+	paymentSvc := payment.NewService(paymentRepo, songSvc, userRepo, pricingSvc, gateway, payment.Settings{
 		OrderTTL:      cfg.Payment.OrderTTL,
 		PublicBaseURL: cfg.Payment.PublicBaseURL, NotifyPath: cfg.Payment.Doku.NotifyPath,
 	}, log)
+	paymentSvc.WithAffiliates(affiliateSvc)
 	// Customer emails. The automatic payment receipt follows notification.paymentReceipt.enabled;
 	// the admin "Kirim email" button works either way (resend or test).
 	maxAttach := cfg.Notification.MaxAttachmentMB * 1024 * 1024
@@ -185,6 +191,7 @@ func serve(ctx context.Context) error {
 		admin.NewHandler(adminSvc, guard, cfg.Security.CookieSecure),
 		aiprovider.NewHandler(providerSvc, guard.Require(admin.RoleSuperAdmin), adminID),
 		masterdata.NewHandler(masterSvc, guard.Require(admin.RoleSuperAdmin), adminID),
+		affiliate.NewHandler(affiliateSvc, authSvc, guard.Require(admin.RoleSuperAdmin), adminID),
 		pricing.NewHandler(pricingSvc, guard.Require(admin.RoleSuperAdmin), adminID),
 		prompt.NewHandler(promptSvc, guard.Require(admin.RoleSuperAdmin), adminID),
 		playground.NewHandler(playgroundSvc, guard.Require(admin.RoleSuperAdmin)),

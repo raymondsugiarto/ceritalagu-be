@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+
+	"github.com/yourorg/music-api/internal/module/pricing"
 )
 
 // ErrNotFound is returned when no live order matches.
@@ -79,6 +81,25 @@ func (r *GormRepository) Get(ctx context.Context, id string) (Order, error) {
 // GetByInvoice returns ErrNotFound if no order has that invoice number.
 func (r *GormRepository) GetByInvoice(ctx context.Context, invoice string) (Order, error) {
 	return r.first(ctx, "invoice_number = ?", invoice)
+}
+
+// InvoiceNumbers returns order ID -> invoice number for the given orders (affiliate admin detail).
+func (r *GormRepository) InvoiceNumbers(ctx context.Context, orderIDs []string) (map[string]string, error) {
+	out := map[string]string{}
+	if len(orderIDs) == 0 {
+		return out, nil
+	}
+	var rows []struct {
+		ID            string `gorm:"column:id"`
+		InvoiceNumber string `gorm:"column:invoice_number"`
+	}
+	if err := r.db.WithContext(ctx).Model(&model{}).Select("id, invoice_number").Where("id IN ?", orderIDs).Scan(&rows).Error; err != nil {
+		return nil, fmt.Errorf("invoice numbers: %w", err)
+	}
+	for _, x := range rows {
+		out[x.ID] = x.InvoiceNumber
+	}
+	return out, nil
 }
 
 // InvoiceTaken reports whether an order already uses invoice.
@@ -181,8 +202,9 @@ func (m model) toOrder() Order {
 
 // CreateWithVoucher inserts o, which uses voucher o.VoucherID, inside one transaction that locks the
 // voucher row, so concurrent checkouts cannot take more than quota. Live uses are paid orders and
-// pending orders still inside their payment window. A user may hold one live use of each voucher.
-func (r *GormRepository) CreateWithVoucher(ctx context.Context, o Order, quota int, now time.Time) error {
+// pending orders still inside their payment window. A user may hold one live use of each manual
+// voucher; affiliate vouchers are reusable by the same user and have no quota when v.Unlimited().
+func (r *GormRepository) CreateWithVoucher(ctx context.Context, o Order, v pricing.Voucher, now time.Time) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var locked string
 		if err := tx.Raw("SELECT id FROM voucher WHERE id = ? AND deleted_at IS NULL FOR UPDATE", o.VoucherID).
@@ -196,10 +218,10 @@ func (r *GormRepository) CreateWithVoucher(ctx context.Context, o Order, quota i
 		if err != nil {
 			return err
 		}
-		if byUser > 0 {
+		if byUser > 0 && v.Type != pricing.VoucherAffiliate {
 			return ErrVoucherUsed
 		}
-		if total >= int64(quota) {
+		if !v.Unlimited() && total >= int64(v.Quota) {
 			return ErrVoucherExhausted
 		}
 		if err := tx.Create(fromOrder(o)).Error; err != nil {

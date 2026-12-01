@@ -1,0 +1,2 @@
+-- Rollback for 000029: drops affiliate_payout, affiliate_commission, affiliate. Left for the owner to
+-- fill in, because this project's tooling never writes DROP statements (database-standards.md).

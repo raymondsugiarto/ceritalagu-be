@@ -68,17 +68,17 @@ func TestVoucherSQLIntegration(t *testing.T) {
 				ExpiresAt: &exp, CreatedAt: now, UpdatedAt: now}
 		}
 		u1, u2, u3 := uuid.NewString(), uuid.NewString(), uuid.NewString()
-		if err := orders.CreateWithVoucher(ctx, newOrder(u1), v.Quota, now); err != nil {
+		if err := orders.CreateWithVoucher(ctx, newOrder(u1), v, now); err != nil {
 			t.Fatal(err)
 		}
-		if err := orders.CreateWithVoucher(ctx, newOrder(u1), v.Quota, now); !errors.Is(err, ErrVoucherUsed) {
+		if err := orders.CreateWithVoucher(ctx, newOrder(u1), v, now); !errors.Is(err, ErrVoucherUsed) {
 			t.Fatalf("same user again: %v, want ErrVoucherUsed", err)
 		}
 		second := newOrder(u2)
-		if err := orders.CreateWithVoucher(ctx, second, v.Quota, now); err != nil {
+		if err := orders.CreateWithVoucher(ctx, second, v, now); err != nil {
 			t.Fatal(err)
 		}
-		if err := orders.CreateWithVoucher(ctx, newOrder(u3), v.Quota, now); !errors.Is(err, ErrVoucherExhausted) {
+		if err := orders.CreateWithVoucher(ctx, newOrder(u3), v, now); !errors.Is(err, ErrVoucherExhausted) {
 			t.Fatalf("over quota: %v, want ErrVoucherExhausted", err)
 		}
 		total, byUser, err := orders.VoucherUsage(ctx, v.ID, u1, now)
@@ -97,7 +97,7 @@ func TestVoucherSQLIntegration(t *testing.T) {
 		if err := orders.Update(ctx, second); err != nil {
 			t.Fatal(err)
 		}
-		list, err := prices.ListVouchers(ctx, now)
+		list, err := prices.ListVouchers(ctx, now, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -110,8 +110,22 @@ func TestVoucherSQLIntegration(t *testing.T) {
 		if used != 1 {
 			t.Fatalf("list used = %d, want 1", used)
 		}
-		if err := orders.CreateWithVoucher(ctx, newOrder(u3), v.Quota, now); err != nil {
+		if err := orders.CreateWithVoucher(ctx, newOrder(u3), v, now); err != nil {
 			t.Fatalf("freed slot not reusable: %v", err)
+		}
+
+		// An affiliate voucher with quota 0 is unlimited and reusable by the same user.
+		av := pricing.Voucher{ID: uuid.NewString(), Type: pricing.VoucherAffiliate, AffiliateID: uuid.NewString(),
+			Code: "IAFF" + uuid.NewString()[:6], DiscountAmount: 5000, Quota: 0, IsActive: true, CreatedAt: now, UpdatedAt: now}
+		if err := prices.CreateVoucher(ctx, av); err != nil {
+			t.Fatal(err)
+		}
+		for range 3 {
+			o := newOrder(u1)
+			o.VoucherID, o.VoucherCode = av.ID, av.Code
+			if err := orders.CreateWithVoucher(ctx, o, av, now); err != nil {
+				t.Fatalf("affiliate voucher reuse: %v", err)
+			}
 		}
 
 		v.Quota, v.UpdatedAt = 5, now

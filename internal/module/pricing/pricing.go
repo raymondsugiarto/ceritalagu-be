@@ -31,18 +31,41 @@ type Prices struct {
 	MinPayable int64 `json:"min_payable"`
 }
 
+// VoucherType says who owns a voucher: an admin (manual) or an affiliate.
+type VoucherType string
+
+// Voucher types stored in voucher.type.
+const (
+	VoucherManual    VoucherType = "manual"
+	VoucherAffiliate VoucherType = "affiliate"
+)
+
 // Voucher is one discount code (table voucher).
 type Voucher struct {
 	ID             string
 	Code           string
-	DiscountAmount int64 // whole IDR off the sale price
-	Quota          int
-	ExpiresAt      time.Time
+	DiscountAmount int64     // whole IDR off the sale price
+	Quota          int       // affiliate vouchers: 0 means unlimited
+	ExpiresAt      time.Time // affiliate vouchers: zero means never expires
+	Type           VoucherType
+	AffiliateID    string // set for affiliate vouchers
 	IsActive       bool
 	IsPublic       bool  // promoted on the public site (the landing banner)
 	Used           int64 // live orders using it (filled by List only)
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
+}
+
+// Unlimited reports whether v has no use limit (an affiliate voucher with quota 0).
+func (v Voucher) Unlimited() bool { return v.Type == VoucherAffiliate && v.Quota == 0 }
+
+// Expired reports whether v can no longer be used at now. Only an affiliate voucher may have a zero
+// ExpiresAt, which means it never expires; for any other voucher zero is a past date.
+func (v Voucher) Expired(now time.Time) bool {
+	if v.Type == VoucherAffiliate && v.ExpiresAt.IsZero() {
+		return false
+	}
+	return !now.Before(v.ExpiresAt)
 }
 
 // Promo is the voucher promoted to the public site, with the discount it really gives: the quote
@@ -70,7 +93,8 @@ func Quote(p Prices, v *Voucher) (discount, total int64) {
 type Store interface {
 	GetPrices(ctx context.Context) (Prices, error) // ErrNotFound when never saved
 	SavePrices(ctx context.Context, p Prices, at time.Time) error
-	ListVouchers(ctx context.Context, now time.Time) ([]Voucher, error)
+	// ListVouchers returns the live vouchers of type typ with their usage at now; empty typ means all.
+	ListVouchers(ctx context.Context, now time.Time, typ VoucherType) ([]Voucher, error)
 	// ListPublicVouchers returns the promoted live vouchers with their usage at now.
 	ListPublicVouchers(ctx context.Context, now time.Time) ([]Voucher, error)
 	GetVoucher(ctx context.Context, id string) (Voucher, error)

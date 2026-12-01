@@ -94,7 +94,7 @@ func (s *Service) PublicPromo(ctx context.Context) (PublicVoucherOutput, error) 
 	var best Promo
 	found := false
 	for _, v := range vs {
-		if !v.IsActive || !now.Before(v.ExpiresAt) || v.Used >= int64(v.Quota) {
+		if !v.IsActive || v.Expired(now) || (!v.Unlimited() && v.Used >= int64(v.Quota)) {
 			continue
 		}
 		discount, total := Quote(p, &v)
@@ -113,10 +113,10 @@ func (s *Service) PublicPromo(ctx context.Context) (PublicVoucherOutput, error) 
 		NormalPrice: best.NormalPrice, SalePrice: best.SalePrice, Currency: "IDR", ExpiresAt: best.ExpiresAt}, nil
 }
 
-// ListVouchers returns every live voucher with its usage.
-func (s *Service) ListVouchers(ctx context.Context) ([]VoucherOutput, error) {
+// ListVouchers returns the live vouchers of type typ (all when empty) with their usage.
+func (s *Service) ListVouchers(ctx context.Context, typ VoucherType) ([]VoucherOutput, error) {
 	now := s.now()
-	vs, err := s.store.ListVouchers(ctx, now)
+	vs, err := s.store.ListVouchers(ctx, now, typ)
 	if err != nil {
 		return nil, apperror.Internal(err)
 	}
@@ -134,7 +134,7 @@ func (s *Service) CreateVoucher(ctx context.Context, actorID string, in CreateVo
 	if !codePattern.MatchString(code) {
 		return VoucherOutput{}, fieldErr("code", "3-30 karakter: huruf, angka, - atau _ (mis. HEMAT10)")
 	}
-	v := Voucher{ID: uuid.NewString(), Code: code, DiscountAmount: in.DiscountAmount, Quota: in.Quota,
+	v := Voucher{ID: uuid.NewString(), Type: VoucherManual, Code: code, DiscountAmount: in.DiscountAmount, Quota: in.Quota,
 		ExpiresAt: in.ExpiresAt.UTC(), IsActive: in.IsActive == nil || *in.IsActive,
 		IsPublic: in.IsPublic != nil && *in.IsPublic, CreatedAt: now, UpdatedAt: now}
 	if err := validateVoucher(v, now); err != nil {
@@ -154,11 +154,18 @@ func (s *Service) CreateVoucher(ctx context.Context, actorID string, in CreateVo
 	return toVoucherOutput(v, now), nil
 }
 
+func errAffiliateManaged() error {
+	return apperror.Conflict("Voucher afiliasi dikelola dari menu Afiliasi.")
+}
+
 // UpdateVoucher changes the fields that are set (never the code).
 func (s *Service) UpdateVoucher(ctx context.Context, actorID, id string, in UpdateVoucherInput) (VoucherOutput, error) {
 	v, err := s.getVoucher(ctx, id)
 	if err != nil {
 		return VoucherOutput{}, err
+	}
+	if v.Type == VoucherAffiliate {
+		return VoucherOutput{}, errAffiliateManaged()
 	}
 	now := s.now()
 	changed := map[string]any{}
@@ -197,6 +204,9 @@ func (s *Service) ArchiveVoucher(ctx context.Context, actorID, id string) error 
 	if err != nil {
 		return err
 	}
+	if v.Type == VoucherAffiliate {
+		return errAffiliateManaged()
+	}
 	if err := s.store.ArchiveVoucher(ctx, id, s.now()); err != nil {
 		return mapErr(err)
 	}
@@ -221,7 +231,7 @@ func (s *Service) UsableVoucher(ctx context.Context, code string, now time.Time)
 	if !v.IsActive {
 		return Voucher{}, apperror.BadRequest("Voucher ini sudah tidak aktif.").WithReason(apperror.ReasonVoucherInactive)
 	}
-	if !now.Before(v.ExpiresAt) {
+	if v.Expired(now) {
 		return Voucher{}, apperror.BadRequest("Voucher ini sudah kedaluwarsa.").WithReason(apperror.ReasonVoucherExpired)
 	}
 	return v, nil

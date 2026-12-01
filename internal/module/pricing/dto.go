@@ -51,6 +51,8 @@ const (
 type VoucherOutput struct {
 	ID             string        `json:"id"`
 	Code           string        `json:"code"`
+	Type           VoucherType   `json:"type"`
+	AffiliateID    string        `json:"affiliate_id,omitempty"`
 	DiscountAmount int64         `json:"discount_amount"`
 	Quota          int           `json:"quota"`
 	Used           int64         `json:"used"`
@@ -84,12 +86,17 @@ func toVoucherOutput(v Voucher, now time.Time) VoucherOutput {
 	switch {
 	case !v.IsActive:
 		st = VoucherInactive
-	case !now.Before(v.ExpiresAt):
+	case v.Expired(now):
 		st = VoucherExpired
-	case v.Used >= int64(v.Quota):
+	case !v.Unlimited() && v.Used >= int64(v.Quota):
 		st = VoucherExhausted
 	}
-	return VoucherOutput{ID: v.ID, Code: v.Code, DiscountAmount: v.DiscountAmount, Quota: v.Quota, Used: v.Used,
-		Remaining: max(int64(v.Quota)-v.Used, 0), ExpiresAt: v.ExpiresAt, IsActive: v.IsActive,
+	remaining := max(int64(v.Quota)-v.Used, 0)
+	if v.Unlimited() {
+		remaining = -1 // unlimited marker
+	}
+	return VoucherOutput{ID: v.ID, Code: v.Code, Type: v.Type, AffiliateID: v.AffiliateID,
+		DiscountAmount: v.DiscountAmount, Quota: v.Quota, Used: v.Used,
+		Remaining: remaining, ExpiresAt: v.ExpiresAt, IsActive: v.IsActive,
 		IsPublic: v.IsPublic, Status: st, CreatedAt: v.CreatedAt, UpdatedAt: v.UpdatedAt}
 }
