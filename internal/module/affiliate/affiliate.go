@@ -120,6 +120,9 @@ func (a Affiliate) Percent(s Settings) int {
 // MaskAccount hides a bank account number except its last 4 digits: "•••• 7890".
 func MaskAccount(n string) string {
 	n = strings.TrimSpace(n)
+	if n == "" {
+		return "" // not filled in yet
+	}
 	if len(n) <= 4 {
 		return "••••"
 	}

@@ -398,9 +398,9 @@ func TestApprove_RejectsBadInput(t *testing.T) {
 	r := newRig(t)
 	ctx := context.Background()
 	me := r.signUp(t, "rina", "RINA")
-	bad := 101
+	bad := 31
 	if _, err := r.svc.Approve(ctx, "admin1", me.ID, ApproveInput{CommissionPercent: &bad}); err == nil {
-		t.Fatal("percent 101 accepted")
+		t.Fatal("percent 31 accepted")
 	}
 	zero := int64(0)
 	if _, err := r.svc.Approve(ctx, "admin1", me.ID, ApproveInput{DiscountAmount: &zero}); err == nil {
@@ -516,10 +516,10 @@ func TestSettings_Defaults(t *testing.T) {
 	if err != nil || s != (Settings{DefaultCommissionPercent: 20, DefaultDiscountAmount: 15000, Enabled: true}) {
 		t.Fatalf("defaults: %+v %v", s, err)
 	}
-	_, err = r.svc.SaveSettings(ctx, "admin1", SettingsInput{DefaultCommissionPercent: 101, DefaultDiscountAmount: 10000, Enabled: boolPtr(true)})
+	_, err = r.svc.SaveSettings(ctx, "admin1", SettingsInput{DefaultCommissionPercent: 31, DefaultDiscountAmount: 10000, Enabled: boolPtr(true)})
 	var ae *apperror.Error
 	if !errors.As(err, &ae) || ae.Status != http.StatusBadRequest {
-		t.Fatalf("percent 101: %v", err)
+		t.Fatalf("percent 31: %v", err)
 	}
 	if _, err := r.svc.SaveSettings(ctx, "admin1", SettingsInput{DefaultCommissionPercent: 12, DefaultDiscountAmount: 0, Enabled: boolPtr(true)}); err == nil {
 		t.Fatal("discount 0 accepted")
@@ -552,9 +552,9 @@ func TestAdminUpdate_ChangesPercentDiscountNote(t *testing.T) {
 	if v.DiscountAmount != 8000 || a.CommissionPercent == nil || *a.CommissionPercent != 20 || a.Note != "teman" || got.EffectivePercent != 20 {
 		t.Fatalf("voucher %+v affiliate %+v out %+v", v, a, got)
 	}
-	bad := 101
+	bad := 31
 	if _, err := r.svc.AdminUpdate(ctx, "admin1", me.ID, AdminUpdateInput{CommissionPercent: &bad}); err == nil {
-		t.Fatal("percent 101 accepted")
+		t.Fatal("percent 31 accepted")
 	}
 }
 
@@ -562,6 +562,7 @@ func TestRevealAccount_Audited(t *testing.T) {
 	r := newRig(t)
 	ctx := context.Background()
 	me := r.signUp(t, "rina", "RINA")
+	r.withBank(t, me.ID)
 	n, err := r.svc.RevealAccount(ctx, "admin1", me.ID)
 	if err != nil || n != "1234567890" {
 		t.Fatalf("reveal: %q %v", n, err)
@@ -576,7 +577,9 @@ func TestAdminList_MasksAccountAndFiltersStatus(t *testing.T) {
 	r := newRig(t)
 	ctx := context.Background()
 	me := r.signUp(t, "rina", "RINA")
-	r.signUp(t, "budi", "BUDI")
+	budi := r.signUp(t, "budi", "BUDI")
+	r.withBank(t, me.ID)
+	r.withBank(t, budi.ID)
 	if _, err := r.svc.Approve(ctx, "admin1", me.ID, ApproveInput{}); err != nil {
 		t.Fatal(err)
 	}
@@ -604,7 +607,7 @@ func TestAdminList_MasksAccountAndFiltersStatus(t *testing.T) {
 }
 
 func TestMaskAccount(t *testing.T) {
-	for in, want := range map[string]string{"1234567890": "•••• 7890", "123": "••••", "": "••••"} {
+	for in, want := range map[string]string{"1234567890": "•••• 7890", "123": "••••", "": ""} {
 		if got := MaskAccount(in); got != want {
 			t.Errorf("MaskAccount(%q) = %q, want %q", in, got, want)
 		}
@@ -897,5 +900,22 @@ func TestAdminUpdate_AfterSuspendKeepsVoucherInactive(t *testing.T) {
 	v, _ := r.repo.GetVoucher(ctx, out.VoucherID)
 	if v.IsActive || v.DiscountAmount != 7000 {
 		t.Fatalf("voucher %+v", v)
+	}
+}
+
+func TestCommissionPercent_CappedAt30(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	me := r.signUp(t, "rina", "RINA")
+	max := MaxCommissionPercent
+	if _, err := r.svc.Approve(ctx, "admin1", me.ID, ApproveInput{CommissionPercent: &max}); err != nil {
+		t.Fatalf("30%% refused: %v", err)
+	}
+	over := MaxCommissionPercent + 1
+	if _, err := r.svc.AdminUpdate(ctx, "admin1", me.ID, AdminUpdateInput{CommissionPercent: &over}); err == nil {
+		t.Fatal("31% accepted on update")
+	}
+	if _, err := r.svc.SaveSettings(ctx, "admin1", SettingsInput{DefaultCommissionPercent: over, DefaultDiscountAmount: 10000, Enabled: boolPtr(true)}); err == nil {
+		t.Fatal("31% accepted as default")
 	}
 }

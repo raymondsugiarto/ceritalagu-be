@@ -191,6 +191,9 @@ func (s *Service) Payout(ctx context.Context, actorID, affiliateID string, in Pa
 	if err != nil {
 		return PayoutOutput{}, err
 	}
+	if strings.TrimSpace(a.BankAccountNumber) == "" {
+		return PayoutOutput{}, apperror.Conflict("Afiliasi belum mengisi rekening. Minta afiliasi mengisi rekening di dashboard dulu.")
+	}
 	now := s.now()
 	at := in.TransferredAt
 	if at.IsZero() {

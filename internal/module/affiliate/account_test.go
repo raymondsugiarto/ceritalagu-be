@@ -25,8 +25,7 @@ const testPassword = "rahasia123"
 func signUpInput(username, code string) SignUpInput {
 	name := strings.ToUpper(username[:1]) + username[1:]
 	return SignUpInput{Name: name, Email: username + "@example.com", Phone: "08123456" + fmt.Sprint(len(username)),
-		Username: username, Password: testPassword, PasswordConfirm: testPassword, Code: code, PromoChannel: "@" + username,
-		BankName: "BCA", BankAccountNumber: "1234567890", BankAccountHolder: name + " Sari"}
+		Username: username, Password: testPassword, PasswordConfirm: testPassword, Code: code, PromoChannel: "@" + username}
 }
 
 // signUp signs username up (pending) and returns the stored row.
@@ -71,7 +70,7 @@ func TestSignUp_CreatesPending(t *testing.T) {
 	}
 	a, ok := r.repo.byUsername("rina")
 	if !ok || a.Status != StatusPending || a.RequestedCode != "RINA" || a.UserID != "" || a.Name != "Rina" ||
-		a.Email != "rina@example.com" || a.Phone == "" || a.BankAccountNumber != "1234567890" || a.ID == "" {
+		a.Email != "rina@example.com" || a.Phone == "" || a.BankAccountNumber != "" || a.BankUpdatedAt != nil || a.ID == "" {
 		t.Fatalf("row: %+v", a)
 	}
 	if a.PasswordHash == "" || a.PasswordHash == testPassword ||
@@ -99,7 +98,6 @@ func TestSignUp_InvalidFields(t *testing.T) {
 		"bad email":       func(in *SignUpInput) { in.Email = "rina" },
 		"no phone":        func(in *SignUpInput) { in.Phone = "" },
 		"bad code":        func(in *SignUpInput) { in.Code = "a b!" },
-		"bad bank number": func(in *SignUpInput) { in.BankAccountNumber = "12" },
 	} {
 		in := signUpInput("rina", "RINA")
 		mut(&in)
@@ -171,7 +169,7 @@ func TestSignUp_ReapplyAfterReject(t *testing.T) {
 	wantErr(t, err, http.StatusConflict, apperror.ReasonAffiliateUsernameTaken)
 
 	in := signUpInput("rina", "RINAB")
-	in.Name, in.Email, in.PromoChannel, in.BankName, in.BankAccountNumber = "Rina Baru", "baru@example.com", "tiktok", "Mandiri", "9988776655"
+	in.Name, in.Email, in.PromoChannel = "Rina Baru", "baru@example.com", "tiktok"
 	out, err := r.svc.SignUp(ctx, in)
 	if err != nil {
 		t.Fatal(err)
@@ -180,7 +178,7 @@ func TestSignUp_ReapplyAfterReject(t *testing.T) {
 		t.Fatalf("out: %+v", out)
 	}
 	a, _ := r.repo.GetByID(ctx, first.ID)
-	if a.Status != StatusPending || a.BankName != "Mandiri" || a.RequestedCode != "RINAB" || a.PromoChannel != "tiktok" ||
+	if a.Status != StatusPending || a.RequestedCode != "RINAB" || a.PromoChannel != "tiktok" ||
 		a.Name != "Rina Baru" || a.Email != "baru@example.com" {
 		t.Fatalf("row: %+v", a)
 	}

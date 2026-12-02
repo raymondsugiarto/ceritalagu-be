@@ -3,7 +3,8 @@ package affiliate
 import "time"
 
 // SignUpInput is POST /affiliate/sign-up (public). Username is the sign-in name; Code is what buyers
-// type. Shape only here: formats, password rules and uniqueness are checked by the service.
+// type. Bank details are not asked here: the affiliate fills them in on the dashboard
+// (PUT /affiliate/me/bank). Shape only here: formats, password rules and uniqueness are checked by the service.
 type SignUpInput struct {
 	Name              string `json:"name" validate:"required,max=100"`
 	Email             string `json:"email" validate:"required,max=255"`
@@ -13,9 +14,6 @@ type SignUpInput struct {
 	PasswordConfirm   string `json:"password_confirm" validate:"required"`
 	Code              string `json:"code" validate:"required,max=30"`
 	PromoChannel      string `json:"promo_channel" validate:"max=500"`
-	BankName          string `json:"bank_name" validate:"required,max=100"`
-	BankAccountNumber string `json:"bank_account_number" validate:"required,max=40"`
-	BankAccountHolder string `json:"bank_account_holder" validate:"required,max=150"`
 }
 
 // SignUpOutput is the answer to a sign-up: always pending until an admin approves it.

@@ -91,6 +91,10 @@ func (h *httpRig) signedIn(t *testing.T) (string, *http.Cookie) {
 	}
 	for _, c := range resp.Cookies() {
 		if c.Name == SessionCookieName {
+			if code, env := h.call(t, http.MethodPut, "/affiliate/me/bank",
+				`{"bank_name":"BCA","bank_account_number":"1234567890","bank_account_holder":"Rina Sari"}`, cookieHdr(c)); code != 200 {
+				t.Fatalf("bank: %d %v", code, env)
+			}
 			return a.ID, c
 		}
 	}
@@ -101,7 +105,7 @@ func (h *httpRig) signedIn(t *testing.T) (string, *http.Cookie) {
 func signUpJSON(username, code string) string {
 	b, _ := json.Marshal(map[string]string{"name": "Rina", "email": username + "@example.com", "phone": "081234567",
 		"username": username, "password": testPassword, "password_confirm": testPassword, "code": code,
-		"promo_channel": "@" + username, "bank_name": "BCA", "bank_account_number": "1234567890", "bank_account_holder": "Rina Sari"})
+		"promo_channel": "@" + username})
 	return string(b)
 }
 
@@ -250,6 +254,24 @@ func TestHandler_Flow(t *testing.T) {
 
 	if code, env = h.call(t, http.MethodPost, "/admin/affiliates/"+id+"/approve", `{}`, admin1()); code != 200 {
 		t.Fatalf("approve: %d %v", code, env)
+	}
+	// No bank account yet (sign-up does not ask for one): a payout is refused until she adds it.
+	if code, env = h.call(t, http.MethodPost, "/admin/affiliates/"+id+"/payouts", `{}`, admin1()); code != http.StatusConflict {
+		t.Fatalf("payout without bank: %d %v", code, env)
+	}
+	resp, _ := h.do(t, http.MethodPost, "/affiliate/sign-in", `{"username":"rina","password":"`+testPassword+`"}`, nil)
+	var sess *http.Cookie
+	for _, c := range resp.Cookies() {
+		if c.Name == SessionCookieName {
+			sess = c
+		}
+	}
+	if sess == nil {
+		t.Fatal("no session")
+	}
+	if code, env = h.call(t, http.MethodPut, "/affiliate/me/bank",
+		`{"bank_name":"BCA","bank_account_number":"1234567890","bank_account_holder":"Rina Sari"}`, cookieHdr(sess)); code != 200 {
+		t.Fatalf("bank: %d %v", code, env)
 	}
 	code, env = h.call(t, http.MethodPost, "/admin/affiliates/"+id+"/reveal-account", ``, admin1())
 	if d := env["data"].(map[string]any); code != 200 || d["bank_account_number"] != "1234567890" {

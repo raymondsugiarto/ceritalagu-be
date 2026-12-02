@@ -76,7 +76,7 @@ func rejectedErr(note string) *apperror.Error {
 
 // signUpFields are the validated, normalised sign-up values.
 type signUpFields struct {
-	name, email, phone, username, code, promo, bankName, number, holder string
+	name, email, phone, username, code, promo string
 }
 
 // SignUp creates a pending affiliate account. A rejected applicant who signs up again with the same
@@ -133,8 +133,8 @@ func (s *Service) SignUp(ctx context.Context, in SignUpInput) (SignUpOutput, err
 	}
 	a.Name, a.Email, a.Phone = f.name, f.email, f.phone
 	a.RequestedCode, a.Status, a.PromoChannel = f.code, StatusPending, f.promo
-	a.BankName, a.BankAccountNumber, a.BankAccountHolder = f.bankName, f.number, f.holder
-	a.BankUpdatedAt = &now
+	// Bank details are left as they are: empty for a new sign-up, kept on a re-application. The
+	// affiliate fills them in on the dashboard.
 	a.CommissionPercent, a.VoucherID, a.ApprovedAt, a.ApprovedBy = nil, "", nil, ""
 	a.UpdatedAt = now
 	if reopen != nil {
@@ -150,8 +150,7 @@ func (s *Service) SignUp(ctx context.Context, in SignUpInput) (SignUpOutput, err
 		action = "affiliate.reapply"
 	}
 	s.record(ctx, "affiliate", a.ID, action, "affiliate", a.ID, map[string]any{
-		"username": a.Username, "name": a.Name, "code": a.RequestedCode, "promo_channel": a.PromoChannel,
-		"bank_name": a.BankName, "bank_account": MaskAccount(a.BankAccountNumber)})
+		"username": a.Username, "name": a.Name, "code": a.RequestedCode, "promo_channel": a.PromoChannel})
 	return SignUpOutput{Status: a.Status}, nil
 }
 
@@ -296,7 +295,6 @@ func validateSignUp(in SignUpInput) (signUpFields, error) {
 		name: strings.TrimSpace(in.Name), email: strings.ToLower(strings.TrimSpace(in.Email)),
 		phone:    strings.NewReplacer(" ", "", "-", "").Replace(strings.TrimSpace(in.Phone)),
 		username: NormalizeUsername(in.Username), promo: strings.TrimSpace(in.PromoChannel),
-		bankName: strings.TrimSpace(in.BankName), holder: strings.TrimSpace(in.BankAccountHolder),
 	}
 	var details []apperror.ErrorDetail
 	add := func(field, msg, reason string) {
@@ -331,14 +329,6 @@ func validateSignUp(in SignUpInput) (signUpFields, error) {
 	if !codePattern.MatchString(f.code) {
 		add("code", "3-30 karakter: huruf, angka, - atau _ (mis. RINA)", apperror.ReasonInvalidFormat)
 	}
-	number, err := validateBank(f.bankName, in.BankAccountNumber, f.holder)
-	if err != nil {
-		var ae *apperror.Error
-		if errors.As(err, &ae) {
-			details = append(details, ae.Details...)
-		}
-	}
-	f.number = number
 	if len(details) > 0 {
 		return signUpFields{}, apperror.Validation(details)
 	}

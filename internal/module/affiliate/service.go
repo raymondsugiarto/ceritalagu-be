@@ -478,9 +478,13 @@ func validateBank(bankName, number, holder string) (string, error) {
 	return number, nil
 }
 
+// MaxCommissionPercent is the highest commission an affiliate can get; the landing page promises
+// "Komisi Maksimal 30%".
+const MaxCommissionPercent = 30
+
 func validatePercent(p int, field string) error {
-	if p < 0 || p > 100 {
-		return apperror.BadRequest(fmt.Sprintf("%s harus antara 0 dan 100.", field))
+	if p < 0 || p > MaxCommissionPercent {
+		return apperror.BadRequest(fmt.Sprintf("%s harus antara 0 dan %d.", field, MaxCommissionPercent))
 	}
 	return nil
 }

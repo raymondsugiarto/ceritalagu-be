@@ -13,7 +13,8 @@ import (
 
 var t0 = time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 
-// active registers and approves rina; it returns the affiliate id and its voucher id.
+// active registers and approves rina and fills in her bank account (as she would on the
+// dashboard); it returns the affiliate id and its voucher id.
 func (r *rig) active(t *testing.T) (affID, voucherID string) {
 	t.Helper()
 	me := r.signUp(t, "rina", "RINA")
@@ -21,7 +22,27 @@ func (r *rig) active(t *testing.T) (affID, voucherID string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	r.withBank(t, me.ID)
 	return me.ID, out.VoucherID
+}
+
+// withBank fills in the bank account 1234567890 for affiliate id, as the affiliate does on the dashboard.
+func (r *rig) withBank(t *testing.T, id string) {
+	t.Helper()
+	if _, err := r.svc.UpdateBank(context.Background(), r.mustGet(t, id),
+		UpdateBankInput{BankName: "BCA", BankAccountNumber: "1234567890", BankAccountHolder: "Rina Sari"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPayout_NeedsBankAccount(t *testing.T) {
+	r := newRig(t)
+	me := r.signUp(t, "rina", "RINA")
+	if _, err := r.svc.Approve(context.Background(), "admin1", me.ID, ApproveInput{}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := r.svc.Payout(context.Background(), "admin1", me.ID, PayoutInput{})
+	wantErr(t, err, 409, "")
 }
 
 func (r *rig) mustGet(t *testing.T, id string) Affiliate {
