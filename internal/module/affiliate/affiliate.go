@@ -1,5 +1,6 @@
-// Package affiliate runs the affiliate program: people register, an admin approves them, and each
-// approved affiliate gets a voucher (type affiliate, owned by the pricing module) whose buyers earn
+// Package affiliate runs the affiliate program: people sign up with their own username and password,
+// an admin approves them, they sign in to their dashboard (own session, not the customer login), and
+// each approved affiliate gets a voucher (type affiliate, owned by the pricing module) whose buyers earn
 // the affiliate a percentage. Tables: affiliate, affiliate_commission, affiliate_payout; the program
 // settings live in the setting table (key affiliate_program).
 package affiliate
@@ -21,8 +22,8 @@ const SettingKey = "affiliate_program"
 
 // Defaults used until an admin saves the settings.
 const (
-	DefaultCommissionPercent       = 10
-	DefaultDiscountAmount    int64 = 10000
+	DefaultCommissionPercent       = 20
+	DefaultDiscountAmount    int64 = 15000
 )
 
 var (
@@ -31,8 +32,9 @@ var (
 	// ErrCodeTaken is returned by the repository when the code is already used by a live voucher or
 	// by another non-rejected affiliate's requested code.
 	ErrCodeTaken = errors.New("affiliate: code taken")
-	// ErrAlreadyRegistered is returned by Create when the user already has a live affiliate row.
-	ErrAlreadyRegistered = errors.New("affiliate: user already registered")
+	// ErrUsernameTaken is returned by the repository when another non-rejected affiliate already uses
+	// the username.
+	ErrUsernameTaken = errors.New("affiliate: username taken")
 	// ErrStatusChanged is returned when a guarded write finds the affiliate no longer in the status the
 	// caller read (someone else approved, rejected or suspended it meanwhile).
 	ErrStatusChanged = errors.New("affiliate: status changed")
@@ -40,6 +42,12 @@ var (
 
 // codePattern: affiliate codes after pricing.NormalizeCode.
 var codePattern = regexp.MustCompile(`^[A-Z0-9_-]{3,30}$`)
+
+// usernamePattern: sign-in usernames after NormalizeUsername.
+var usernamePattern = regexp.MustCompile(`^[a-z0-9._]{3,30}$`)
+
+// NormalizeUsername trims and lowercases a username, so "Rina " and "rina" are one account.
+func NormalizeUsername(u string) string { return strings.ToLower(strings.TrimSpace(u)) }
 
 // Status is the affiliate state (affiliate.status).
 type Status string
@@ -61,10 +69,18 @@ func (s Status) Valid() bool {
 	return false
 }
 
-// Affiliate is one program member (table affiliate). One per user.
+// Affiliate is one program member (table affiliate). It is its own account: Username and
+// PasswordHash sign it in, Name/Email/Phone are its contact details. UserID is set only on rows
+// created by the old customer-login flow; new sign-ups leave it empty.
 type Affiliate struct {
 	ID                string
 	UserID            string
+	Username          string
+	PasswordHash      string // bcrypt; never logged, audited or returned
+	PasswordChangedAt *time.Time
+	Name              string
+	Email             string
+	Phone             string
 	RequestedCode     string
 	Status            Status
 	CommissionPercent *int // nil: use Settings.DefaultCommissionPercent
@@ -119,15 +135,20 @@ type AdminFields struct {
 // Repository is the storage the service needs (GormRepository).
 type Repository interface {
 	GetByID(ctx context.Context, id string) (Affiliate, error)
-	GetByUser(ctx context.Context, userID string) (Affiliate, error)
+	// ListByUsername returns every live row with username (a rejected applicant's row may sit next to
+	// a newer one), newest first.
+	ListByUsername(ctx context.Context, username string) ([]Affiliate, error)
 	// List returns live affiliates, newest first; empty status means all.
 	List(ctx context.Context, status Status) ([]Affiliate, error)
-	// Create inserts a. It re-checks, under a lock, that the user has no live row (ErrAlreadyRegistered)
-	// and that the code is free among live vouchers and non-rejected affiliates (ErrCodeTaken).
+	// Create inserts a. It re-checks, under a lock, that no other non-rejected affiliate has the
+	// username (ErrUsernameTaken) and that the code is free among live vouchers and non-rejected
+	// affiliates (ErrCodeTaken).
 	Create(ctx context.Context, a Affiliate) error
-	// Reopen resets a rejected affiliate to pending with the new registration data, only if it is
-	// still rejected (ErrStatusChanged), re-checking the code under the lock (ErrCodeTaken).
+	// Reopen resets a rejected affiliate to pending with the new sign-up data, only if it is still
+	// rejected (ErrStatusChanged), re-checking username and code under the lock. The password is kept.
 	Reopen(ctx context.Context, a Affiliate) error
+	// SetPassword writes only password_hash, password_changed_at and updated_at.
+	SetPassword(ctx context.Context, id, hash string, at time.Time) error
 	// UpdateBank writes only the bank columns, bank_updated_at and updated_at.
 	UpdateBank(ctx context.Context, a Affiliate) error
 	// UpdateAdmin writes only the columns set in f (plus updated_at); unset ones are left alone, so a
@@ -171,7 +192,7 @@ type VoucherStore interface {
 	SetVoucherDiscount(ctx context.Context, id string, amount int64, at time.Time) error
 }
 
-// Users looks up the account behind an affiliate.
+// Users looks up the customer account linked to an affiliate row from the old flow (UserID set).
 type Users interface {
 	GetByID(ctx context.Context, id string) (user.User, error)
 }

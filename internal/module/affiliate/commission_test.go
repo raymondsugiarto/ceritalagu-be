@@ -9,22 +9,28 @@ import (
 	"time"
 
 	"github.com/yourorg/music-api/internal/module/pricing"
-	"github.com/yourorg/music-api/internal/module/user"
 )
-
-var userBudi = user.User{ID: "u-budi", Email: "budi@example.com"}
 
 var t0 = time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 
 // active registers and approves rina; it returns the affiliate id and its voucher id.
 func (r *rig) active(t *testing.T) (affID, voucherID string) {
 	t.Helper()
-	me := r.register(t, r.rina, "RINA")
+	me := r.signUp(t, "rina", "RINA")
 	out, err := r.svc.Approve(context.Background(), "admin1", me.ID, ApproveInput{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return me.ID, out.VoucherID
+}
+
+func (r *rig) mustGet(t *testing.T, id string) Affiliate {
+	t.Helper()
+	a, err := r.repo.GetByID(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
 }
 
 func (r *rig) earn(t *testing.T, order, voucher string, amount int64) {
@@ -48,7 +54,7 @@ func TestEarn_CreatesCommission(t *testing.T) {
 		t.Fatalf("rows: %+v", cs)
 	}
 	c := cs[0]
-	if c.CommissionAmount != 3900 || c.Status != CommissionUnpaid || c.CommissionPercent != 10 || c.OrderAmount != 39000 ||
+	if c.CommissionAmount != 7800 || c.Status != CommissionUnpaid || c.CommissionPercent != 20 || c.OrderAmount != 39000 ||
 		c.PaymentOrderID != "o1" || c.VoucherID != vid || c.AffiliateID != affID || c.ID == "" || !c.CreatedAt.Equal(t0) {
 		t.Fatalf("commission: %+v", c)
 	}
@@ -98,7 +104,7 @@ func TestEarn_SnapshotsPercent(t *testing.T) {
 	r := newRig(t)
 	affID, vid := r.active(t)
 	r.earn(t, "o1", vid, 40000)
-	pct := 20
+	pct := 30
 	if _, err := r.svc.AdminUpdate(context.Background(), "admin1", affID, AdminUpdateInput{CommissionPercent: &pct}); err != nil {
 		t.Fatal(err)
 	}
@@ -107,8 +113,8 @@ func TestEarn_SnapshotsPercent(t *testing.T) {
 	for _, c := range r.commissions(affID) {
 		got[c.PaymentOrderID] = c
 	}
-	if got["o1"].CommissionPercent != 10 || got["o1"].CommissionAmount != 4000 ||
-		got["o2"].CommissionPercent != 20 || got["o2"].CommissionAmount != 8000 {
+	if got["o1"].CommissionPercent != 20 || got["o1"].CommissionAmount != 8000 ||
+		got["o2"].CommissionPercent != 30 || got["o2"].CommissionAmount != 12000 {
 		t.Fatalf("rows: %+v", got)
 	}
 }
@@ -121,7 +127,7 @@ func TestEarn_SuspendedStillEarns(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.earn(t, "o1", vid, 39000)
-	if cs := r.commissions(affID); len(cs) != 1 || cs[0].CommissionAmount != 3900 {
+	if cs := r.commissions(affID); len(cs) != 1 || cs[0].CommissionAmount != 7800 {
 		t.Fatalf("rows: %+v", cs)
 	}
 }
@@ -215,7 +221,7 @@ func TestPayout_BadSelectionConflicts(t *testing.T) {
 	r := newRig(t)
 	ctx := context.Background()
 	affID, _ := r.active(t)
-	other := r.register(t, userBudi, "BUDI")
+	other := r.signUp(t, "budi", "BUDI")
 	r.seed("c1", affID, 3900, CommissionUnpaid)
 	r.seed("c2", affID, 1000, CommissionPaid)
 	r.seed("c3", other.ID, 700, CommissionUnpaid)
@@ -303,12 +309,12 @@ func TestMe_Dashboard(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.seed("c4", affID, 2000, CommissionUnpaid)
-	out, err := r.svc.Me(ctx, r.rina)
+	out, err := r.svc.Me(ctx, r.mustGet(t, affID))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if out.Status != StatusActive || out.Code != "RINA" || out.Link != "https://ceritalagu.test/?kode=RINA" ||
-		out.DiscountAmount != 10000 || out.CommissionPercent == nil || *out.CommissionPercent != 10 {
+		out.DiscountAmount != 15000 || out.CommissionPercent == nil || *out.CommissionPercent != 20 {
 		t.Fatalf("out: %+v", out)
 	}
 	// c1 was paid by the payout above; c4 is the only unpaid; void is excluded from sales.
@@ -327,7 +333,7 @@ func TestMe_LimitsTo50(t *testing.T) {
 	for i := 0; i < 60; i++ {
 		r.seed("c"+string(rune('A'+i/26))+string(rune('a'+i%26)), affID, 100, CommissionUnpaid)
 	}
-	out, err := r.svc.Me(context.Background(), r.rina)
+	out, err := r.svc.Me(context.Background(), r.mustGet(t, affID))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -336,18 +342,12 @@ func TestMe_LimitsTo50(t *testing.T) {
 	}
 }
 
-func TestMe_NoAffiliate(t *testing.T) {
-	r := newRig(t)
-	_, err := r.svc.Me(context.Background(), r.rina)
-	wantErr(t, err, 404, "")
-}
-
 func TestMe_HidesBuyer(t *testing.T) {
 	r := newRig(t)
 	affID, vid := r.active(t)
 	r.earn(t, "o1", vid, 39000)
 	_ = affID
-	out, err := r.svc.Me(context.Background(), r.rina)
+	out, err := r.svc.Me(context.Background(), r.mustGet(t, affID))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -368,18 +368,7 @@ func TestMe_HidesBuyer(t *testing.T) {
 			t.Fatalf("%q leaked: %s", bad, raw)
 		}
 	}
-	if rows[0]["amount_paid"] != float64(39000) || rows[0]["commission"] != float64(3900) || rows[0]["status"] != "unpaid" {
+	if rows[0]["amount_paid"] != float64(39000) || rows[0]["commission"] != float64(7800) || rows[0]["status"] != "unpaid" {
 		t.Fatalf("row: %v", rows[0])
 	}
-}
-
-func TestOwnerOf(t *testing.T) {
-	r := newRig(t)
-	affID, _ := r.active(t)
-	u, err := r.svc.OwnerOf(context.Background(), affID)
-	if err != nil || u.ID != r.rina.ID {
-		t.Fatalf("%+v %v", u, err)
-	}
-	_, err = r.svc.OwnerOf(context.Background(), "nope")
-	wantErr(t, err, 404, "")
 }

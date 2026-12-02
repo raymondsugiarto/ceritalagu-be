@@ -29,17 +29,19 @@ type Service struct {
 	audit    Auditor
 	mailer   mail.Sender
 	orders   OrderRefs
+	signer   *Signer
 	siteURL  string
 	log      *slog.Logger
 	now      func() time.Time
 }
 
-// NewService builds the service. siteURL (no trailing slash) is used for the share link.
-func NewService(repo Repository, vouchers VoucherStore, users Users, auditor Auditor, mailer mail.Sender, siteURL string, log *slog.Logger) *Service {
+// NewService builds the service. signer issues and checks affiliate sessions; siteURL (no trailing
+// slash) is used for the share link.
+func NewService(repo Repository, vouchers VoucherStore, users Users, auditor Auditor, mailer mail.Sender, signer *Signer, siteURL string, log *slog.Logger) *Service {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Service{repo: repo, vouchers: vouchers, users: users, audit: auditor, mailer: mailer,
+	return &Service{repo: repo, vouchers: vouchers, users: users, audit: auditor, mailer: mailer, signer: signer,
 		siteURL: strings.TrimRight(siteURL, "/"), log: log, now: func() time.Time { return time.Now().UTC() }}
 }
 
@@ -78,72 +80,13 @@ func (s *Service) SaveSettings(ctx context.Context, actorID string, in SettingsI
 	return next, nil
 }
 
-// Register creates the caller's affiliate application (status pending). A rejected user who applies
-// again gets the same row back, reset to pending with the new details.
-func (s *Service) Register(ctx context.Context, u user.User, in RegisterInput) (MeOutput, error) {
-	st, err := s.Settings(ctx)
-	if err != nil {
-		return MeOutput{}, err
-	}
-	if !st.Enabled {
-		return MeOutput{}, apperror.Forbidden("Pendaftaran afiliasi sedang ditutup.").WithReason(apperror.ReasonAffiliateClosed)
-	}
-	code := pricing.NormalizeCode(in.Code)
-	number, err := validateRegistration(code, in.BankName, in.BankAccountNumber, in.BankAccountHolder)
-	if err != nil {
-		return MeOutput{}, err
-	}
-	now := s.now()
-	existing, err := s.repo.GetByUser(ctx, u.ID)
-	switch {
-	case err == nil && existing.Status != StatusRejected:
-		return MeOutput{}, existsErr()
-	case err != nil && !errors.Is(err, ErrNotFound):
-		return MeOutput{}, apperror.Internal(err)
-	}
-	if err := s.ensureCodeFree(ctx, code, existing.ID); err != nil {
-		return MeOutput{}, err
-	}
-	a := Affiliate{ID: uuid.NewString(), UserID: u.ID, CreatedAt: now}
-	reopen := err == nil
-	if reopen {
-		a = existing
-	}
-	a.RequestedCode, a.Status = code, StatusPending
-	a.PromoChannel = strings.TrimSpace(in.PromoChannel)
-	a.BankName, a.BankAccountNumber, a.BankAccountHolder = strings.TrimSpace(in.BankName), number, strings.TrimSpace(in.BankAccountHolder)
-	a.BankUpdatedAt = &now
-	a.CommissionPercent, a.VoucherID, a.ApprovedAt, a.ApprovedBy = nil, "", nil, ""
-	a.UpdatedAt = now
-	if reopen {
-		err = s.repo.Reopen(ctx, a)
-	} else {
-		err = s.repo.Create(ctx, a)
-	}
-	if err != nil {
-		return MeOutput{}, mapWriteErr(err)
-	}
-	action := "affiliate.register"
-	if reopen {
-		action = "affiliate.reapply"
-	}
-	s.record(ctx, "user", u.ID, action, "affiliate", a.ID, map[string]any{
-		"code": code, "promo_channel": a.PromoChannel, "bank_name": a.BankName, "bank_account": MaskAccount(number)})
-	return s.toMe(a, code), nil
-}
-
-// UpdateBank changes the caller's bank details and emails them about it.
-func (s *Service) UpdateBank(ctx context.Context, u user.User, in UpdateBankInput) (MeOutput, error) {
+// UpdateBank changes the signed-in affiliate's bank details and emails them about it. a comes from
+// the session (active or suspended: a suspended affiliate may still fix the account they are paid
+// to). Only the bank columns are written.
+func (s *Service) UpdateBank(ctx context.Context, a Affiliate, in UpdateBankInput) (MeOutput, error) {
 	number, err := validateBank(in.BankName, in.BankAccountNumber, in.BankAccountHolder)
 	if err != nil {
 		return MeOutput{}, err
-	}
-	a, err := s.repo.GetByUser(ctx, u.ID)
-	if errors.Is(err, ErrNotFound) {
-		return MeOutput{}, apperror.NotFound("Kamu belum terdaftar sebagai afiliasi.")
-	}
-	if err != nil {
-		return MeOutput{}, apperror.Internal(err)
 	}
 	now := s.now()
 	oldMasked := MaskAccount(a.BankAccountNumber)
@@ -154,10 +97,10 @@ func (s *Service) UpdateBank(ctx context.Context, u user.User, in UpdateBankInpu
 		return MeOutput{}, mapWriteErr(err)
 	}
 	masked := MaskAccount(number)
-	s.record(ctx, "user", u.ID, "affiliate.update_bank", "affiliate", a.ID, map[string]any{
+	s.record(ctx, "affiliate", a.ID, "affiliate.update_bank", "affiliate", a.ID, map[string]any{
 		"from": map[string]any{"bank_name": oldBank, "bank_account": oldMasked},
 		"to":   map[string]any{"bank_name": a.BankName, "bank_account": masked, "bank_account_holder": a.BankAccountHolder}})
-	s.notifyBankChange(ctx, u, a, masked, now)
+	s.notifyBankChange(ctx, a, masked, now)
 	return s.toMe(a, s.codeOf(ctx, a)), nil
 }
 
@@ -187,7 +130,7 @@ func (s *Service) AdminList(ctx context.Context, status Status) ([]AdminAffiliat
 	return out, nil
 }
 
-// AdminGet returns one affiliate with the owner's contact details.
+// AdminGet returns one affiliate with its contact details.
 func (s *Service) AdminGet(ctx context.Context, id string) (AdminAffiliateDetail, error) {
 	a, err := s.get(ctx, id)
 	if err != nil {
@@ -197,13 +140,13 @@ func (s *Service) AdminGet(ctx context.Context, id string) (AdminAffiliateDetail
 	if err != nil {
 		return AdminAffiliateDetail{}, err
 	}
-	o, u := s.adminOutput(ctx, a, st)
+	o, linked := s.adminOutput(ctx, a, st)
 	t, err := s.repo.CommissionTotals(ctx, a.ID)
 	if err != nil {
 		return AdminAffiliateDetail{}, apperror.Internal(err)
 	}
 	o.Totals = &t
-	d := AdminAffiliateDetail{AdminAffiliateOutput: o, UserPhone: u.Phone, Commissions: []AdminCommission{}, Payouts: []AdminPayout{}}
+	d := AdminAffiliateDetail{AdminAffiliateOutput: o, UserPhone: linked.Phone, Commissions: []AdminCommission{}, Payouts: []AdminPayout{}}
 	cs, err := s.repo.ListCommissions(ctx, a.ID, 0)
 	if err != nil {
 		return AdminAffiliateDetail{}, apperror.Internal(err)
@@ -459,7 +402,7 @@ func (s *Service) codeOf(ctx context.Context, a Affiliate) string {
 }
 
 func (s *Service) toMe(a Affiliate, code string) MeOutput {
-	o := MeOutput{ID: a.ID, Status: a.Status, Code: code, PromoChannel: a.PromoChannel, BankName: a.BankName,
+	o := MeOutput{ID: a.ID, Username: a.Username, Name: a.Name, Status: a.Status, Code: code, PromoChannel: a.PromoChannel, BankName: a.BankName,
 		BankAccountMasked: MaskAccount(a.BankAccountNumber), BankAccountHolder: a.BankAccountHolder,
 		BankUpdatedAt: a.BankUpdatedAt, CreatedAt: a.CreatedAt, Commissions: []MeCommission{}, Payouts: []MePayout{}}
 	if a.Status == StatusActive && s.siteURL != "" {
@@ -468,9 +411,10 @@ func (s *Service) toMe(a Affiliate, code string) MeOutput {
 	return o
 }
 
-// adminOutput maps a for the admin. It also returns the owner (zero User when the lookup fails).
+// adminOutput maps a for the admin. It also returns the linked customer account (zero User when the
+// row is not linked or the lookup fails); name, email and phone fall back to it on old rows.
 func (s *Service) adminOutput(ctx context.Context, a Affiliate, st Settings) (AdminAffiliateOutput, user.User) {
-	u, err := s.users.GetByID(ctx, a.UserID)
+	contact, linked, err := s.contactOf(ctx, a)
 	if err != nil {
 		s.log.WarnContext(ctx, "affiliate owner lookup failed", "affiliate_id", a.ID, "user_id", a.UserID, "error", err)
 	}
@@ -480,15 +424,20 @@ func (s *Service) adminOutput(ctx context.Context, a Affiliate, st Settings) (Ad
 			code, discount = v.Code, v.DiscountAmount
 		}
 	}
-	return AdminAffiliateOutput{ID: a.ID, UserID: a.UserID, UserName: u.Name, UserEmail: u.Email, Status: a.Status,
+	return AdminAffiliateOutput{ID: a.ID, UserID: a.UserID, UserName: linked.Name, UserEmail: linked.Email,
+		Username: a.Username, Name: contact.Name, Email: contact.Email, Phone: contact.Phone, Status: a.Status,
 		Code: code, CommissionPercent: a.CommissionPercent, EffectivePercent: a.Percent(st), DiscountAmount: discount,
 		PromoChannel: a.PromoChannel, BankName: a.BankName, BankAccountMasked: MaskAccount(a.BankAccountNumber),
 		BankAccountHolder: a.BankAccountHolder, BankUpdatedAt: a.BankUpdatedAt, Note: a.Note, VoucherID: a.VoucherID,
-		ApprovedAt: a.ApprovedAt, CreatedAt: a.CreatedAt}, u
+		ApprovedAt: a.ApprovedAt, CreatedAt: a.CreatedAt}, linked
 }
 
 // notifyBankChange emails the affiliate that the bank details changed. A failure is logged only.
-func (s *Service) notifyBankChange(ctx context.Context, u user.User, a Affiliate, masked string, at time.Time) {
+func (s *Service) notifyBankChange(ctx context.Context, a Affiliate, masked string, at time.Time) {
+	u, _, err := s.contactOf(ctx, a)
+	if err != nil {
+		s.log.WarnContext(ctx, "affiliate contact lookup failed", "affiliate_id", a.ID, "error", err)
+	}
 	if u.Email == "" {
 		return
 	}
@@ -496,7 +445,7 @@ func (s *Service) notifyBankChange(ctx context.Context, u user.User, a Affiliate
 		"Bank: %s\nNomor rekening: %s\nAtas nama: %s\nWaktu: %s\n\n"+
 		"Kalau bukan kamu yang mengubahnya, segera hubungi kami.\n\nSalam,\nCerita Lagu",
 		u.Name, a.BankName, masked, a.BankAccountHolder, at.In(wib).Format("2 Jan 2006 15:04")+" WIB")
-	err := s.mailer.Send(ctx, mail.Message{To: u.Email, Subject: "Rekening afiliasi Cerita Lagu kamu diubah", Text: text})
+	err = s.mailer.Send(ctx, mail.Message{To: u.Email, Subject: "Rekening afiliasi Cerita Lagu kamu diubah", Text: text})
 	if err != nil {
 		s.log.ErrorContext(ctx, "affiliate bank change email failed", "affiliate_id", a.ID, "error", err)
 	}
@@ -508,13 +457,6 @@ func (s *Service) record(ctx context.Context, actorType, actorID, action, entity
 	if err != nil {
 		s.log.ErrorContext(ctx, "audit log write failed", "action", action, "entity_id", id, "error", err)
 	}
-}
-
-func validateRegistration(code, bankName, number, holder string) (string, error) {
-	if !codePattern.MatchString(code) {
-		return "", codeFormatErr()
-	}
-	return validateBank(bankName, number, holder)
 }
 
 // validateBank checks the bank fields and returns the account number without spaces or dashes.
@@ -558,10 +500,6 @@ func codeTakenErr() error {
 	return apperror.Conflict("Kode ini sudah dipakai, pilih kode lain.").WithReason(apperror.ReasonAffiliateCodeTaken)
 }
 
-func existsErr() error {
-	return apperror.Conflict("Kamu sudah terdaftar sebagai afiliasi.").WithReason(apperror.ReasonAffiliateExists)
-}
-
 func voucherErr(err error) error {
 	if errors.Is(err, pricing.ErrNotFound) {
 		return apperror.NotFound("Voucher afiliasi tidak ditemukan.")
@@ -574,8 +512,8 @@ func mapWriteErr(err error) error {
 	switch {
 	case errors.Is(err, ErrCodeTaken):
 		return codeTakenErr()
-	case errors.Is(err, ErrAlreadyRegistered):
-		return existsErr()
+	case errors.Is(err, ErrUsernameTaken):
+		return usernameTakenErr()
 	case errors.Is(err, ErrStatusChanged):
 		return apperror.Conflict("Status afiliasi sudah berubah, muat ulang halaman.")
 	case errors.Is(err, ErrNotFound):

@@ -140,16 +140,9 @@ func (s *Service) Earn(ctx context.Context, in EarnInput) error {
 	return nil
 }
 
-// Me returns the caller's affiliate dashboard. ErrNotFound (404) means the user never registered.
-// Commission rows carry no buyer identity: only date, amount paid, commission and status.
-func (s *Service) Me(ctx context.Context, u user.User) (MeOutput, error) {
-	a, err := s.repo.GetByUser(ctx, u.ID)
-	if errors.Is(err, ErrNotFound) {
-		return MeOutput{}, apperror.NotFound("Kamu belum terdaftar sebagai afiliasi.")
-	}
-	if err != nil {
-		return MeOutput{}, apperror.Internal(err)
-	}
+// Me returns the signed-in affiliate's dashboard (a comes from the session). Commission rows carry no
+// buyer identity: only date, amount paid, commission and status.
+func (s *Service) Me(ctx context.Context, a Affiliate) (MeOutput, error) {
 	st, err := s.Settings(ctx)
 	if err != nil {
 		return MeOutput{}, err
@@ -252,16 +245,15 @@ func (s *Service) VoidCommission(ctx context.Context, actorID, id, reason string
 	return nil
 }
 
-// OwnerOf returns the user behind an affiliate.
+// OwnerOf returns the affiliate's own contact details for the buyer self-use check: the row's email
+// and phone, plus the user ID (and any missing detail) of the customer account when the row is linked
+// to one (old flow). 404 when the affiliate does not exist.
 func (s *Service) OwnerOf(ctx context.Context, affiliateID string) (user.User, error) {
 	a, err := s.get(ctx, affiliateID)
 	if err != nil {
 		return user.User{}, err
 	}
-	u, err := s.users.GetByID(ctx, a.UserID)
-	if errors.Is(err, user.ErrNotFound) {
-		return user.User{}, apperror.NotFound("Pengguna tidak ditemukan.")
-	}
+	u, _, err := s.contactOf(ctx, a)
 	if err != nil {
 		return user.User{}, apperror.Internal(err)
 	}

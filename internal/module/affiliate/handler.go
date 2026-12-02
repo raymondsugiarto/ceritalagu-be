@@ -1,42 +1,47 @@
 package affiliate
 
 import (
-	"context"
+	"time"
 
 	"github.com/gofiber/fiber/v3"
+	"github.com/gofiber/fiber/v3/middleware/limiter"
 	"github.com/google/uuid"
 
 	"github.com/yourorg/music-api/internal/apperror"
-	"github.com/yourorg/music-api/internal/module/auth"
-	"github.com/yourorg/music-api/internal/module/user"
 	"github.com/yourorg/music-api/internal/response"
 )
 
-// Authenticator turns the customer session token into the signed-in user (auth.Service).
-type Authenticator interface {
-	Authenticate(ctx context.Context, token string) (user.User, error)
-}
+const localsKey = "affiliate.current"
 
-// Handler serves the customer affiliate API and the admin affiliate API.
+// Handler serves the affiliate account API (own sign-up, sign-in and session) and the admin
+// affiliate API.
 type Handler struct {
-	svc   *Service
-	auth  Authenticator
-	admin fiber.Handler
-	actor func(c fiber.Ctx) string
+	svc    *Service
+	admin  fiber.Handler
+	actor  func(c fiber.Ctx) string
+	secure bool
 }
 
-// NewHandler builds the handler. auth signs in customers; admin guards the admin routes; actor
-// returns the admin ID for the audit log.
-func NewHandler(svc *Service, auth Authenticator, admin fiber.Handler, actor func(c fiber.Ctx) string) *Handler {
-	return &Handler{svc: svc, auth: auth, admin: admin, actor: actor}
+// NewHandler builds the handler. admin guards the admin routes; actor returns the admin ID for the
+// audit log; secure sets the session cookie's Secure flag (true behind HTTPS).
+func NewHandler(svc *Service, admin fiber.Handler, actor func(c fiber.Ctx) string, secure bool) *Handler {
+	return &Handler{svc: svc, admin: admin, actor: actor, secure: secure}
 }
 
-// compile-time check: the real auth service is what serve.go passes.
-var _ Authenticator = (*auth.Service)(nil)
+// session requires a signed-in affiliate (affiliate_session cookie) and stores it for the handler.
+func (h *Handler) session(c fiber.Ctx) error {
+	a, err := h.svc.Authenticate(c.Context(), c.Cookies(SessionCookieName))
+	if err != nil {
+		return err
+	}
+	c.Locals(localsKey, a)
+	return c.Next()
+}
 
-// customer returns the signed-in user, or the 401 login_required error.
-func (h *Handler) customer(c fiber.Ctx) (user.User, error) {
-	return h.auth.Authenticate(c.Context(), c.Cookies(auth.CookieName))
+// current returns the affiliate set by session.
+func current(c fiber.Ctx) Affiliate {
+	a, _ := c.Locals(localsKey).(Affiliate)
+	return a
 }
 
 func (h *Handler) program(c fiber.Ctx) error {
@@ -48,48 +53,69 @@ func (h *Handler) program(c fiber.Ctx) error {
 		DefaultCommissionPercent: st.DefaultCommissionPercent})
 }
 
-func (h *Handler) me(c fiber.Ctx) error {
-	u, err := h.customer(c)
-	if err != nil {
-		return err
-	}
-	out, err := h.svc.Me(c.Context(), u)
-	if err != nil {
-		return err
-	}
-	return response.OK(c, out)
-}
-
-func (h *Handler) register(c fiber.Ctx) error {
-	u, err := h.customer(c)
-	if err != nil {
-		return err
-	}
-	var in RegisterInput
+func (h *Handler) signUp(c fiber.Ctx) error {
+	var in SignUpInput
 	if err := c.Bind().Body(&in); err != nil {
 		return err
 	}
-	out, err := h.svc.Register(c.Context(), u, in)
+	out, err := h.svc.SignUp(c.Context(), in)
 	if err != nil {
 		return err
 	}
 	return response.Created(c, out)
 }
 
-func (h *Handler) updateBank(c fiber.Ctx) error {
-	u, err := h.customer(c)
-	if err != nil {
-		return err
-	}
-	var in UpdateBankInput
+func (h *Handler) signIn(c fiber.Ctx) error {
+	var in SignInInput
 	if err := c.Bind().Body(&in); err != nil {
 		return err
 	}
-	out, err := h.svc.UpdateBank(c.Context(), u, in)
+	out, token, err := h.svc.SignIn(c.Context(), in)
+	if err != nil {
+		return err
+	}
+	c.Cookie(sessionCookie(token, h.svc.signer.TTL(), h.secure))
+	return response.OK(c, out)
+}
+
+func (h *Handler) signOut(c fiber.Ctx) error {
+	c.Cookie(sessionCookie("", -time.Second, h.secure))
+	return response.Message(c, "Kamu sudah keluar.")
+}
+
+func (h *Handler) me(c fiber.Ctx) error {
+	out, err := h.svc.Me(c.Context(), current(c))
 	if err != nil {
 		return err
 	}
 	return response.OK(c, out)
+}
+
+func (h *Handler) updateBank(c fiber.Ctx) error {
+	var in UpdateBankInput
+	if err := c.Bind().Body(&in); err != nil {
+		return err
+	}
+	out, err := h.svc.UpdateBank(c.Context(), current(c), in)
+	if err != nil {
+		return err
+	}
+	return response.OK(c, out)
+}
+
+func (h *Handler) setPassword(c fiber.Ctx) error {
+	id, err := pathID(c)
+	if err != nil {
+		return err
+	}
+	var in SetPasswordInput
+	if err := c.Bind().Body(&in); err != nil {
+		return err
+	}
+	if err := h.svc.SetPassword(c.Context(), h.actor(c), id, in.Password); err != nil {
+		return err
+	}
+	return response.Message(c, "Password afiliasi diganti.")
 }
 
 func (h *Handler) getSettings(c fiber.Ctx) error {
@@ -236,6 +262,20 @@ func (h *Handler) void(c fiber.Ctx) error {
 		return err
 	}
 	return response.Message(c, "Komisi dibatalkan.")
+}
+
+// perIP limits a public route to limit requests per minute per client IP (like auth's).
+func perIP(name string, limit int) fiber.Handler {
+	return limiter.New(limiter.Config{
+		Max:        limit,
+		Expiration: time.Minute,
+		KeyGenerator: func(c fiber.Ctx) string {
+			return "affiliate-" + name + ":" + c.IP()
+		},
+		LimitReached: func(_ fiber.Ctx) error {
+			return apperror.TooMany("Terlalu banyak percobaan. Coba lagi sebentar lagi.").WithReason(apperror.ReasonTooManyAttempts)
+		},
+	})
 }
 
 // bindOptional binds the JSON body when there is one; an empty body leaves in untouched.

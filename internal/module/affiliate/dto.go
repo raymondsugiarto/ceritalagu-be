@@ -2,13 +2,36 @@ package affiliate
 
 import "time"
 
-// RegisterInput is POST /affiliate.
-type RegisterInput struct {
+// SignUpInput is POST /affiliate/sign-up (public). Username is the sign-in name; Code is what buyers
+// type. Shape only here: formats, password rules and uniqueness are checked by the service.
+type SignUpInput struct {
+	Name              string `json:"name" validate:"required,max=100"`
+	Email             string `json:"email" validate:"required,max=255"`
+	Phone             string `json:"phone" validate:"required,max=30"`
+	Username          string `json:"username" validate:"required,max=30"`
+	Password          string `json:"password" validate:"required"`
+	PasswordConfirm   string `json:"password_confirm" validate:"required"`
 	Code              string `json:"code" validate:"required,max=30"`
 	PromoChannel      string `json:"promo_channel" validate:"max=500"`
 	BankName          string `json:"bank_name" validate:"required,max=100"`
 	BankAccountNumber string `json:"bank_account_number" validate:"required,max=40"`
 	BankAccountHolder string `json:"bank_account_holder" validate:"required,max=150"`
+}
+
+// SignUpOutput is the answer to a sign-up: always pending until an admin approves it.
+type SignUpOutput struct {
+	Status Status `json:"status"`
+}
+
+// SignInInput is POST /affiliate/sign-in.
+type SignInInput struct {
+	Username string `json:"username" validate:"required"`
+	Password string `json:"password" validate:"required"`
+}
+
+// SetPasswordInput is POST /admin/affiliates/:id/password.
+type SetPasswordInput struct {
+	Password string `json:"password" validate:"required"`
 }
 
 // UpdateBankInput is PUT /affiliate/me/bank.
@@ -18,9 +41,12 @@ type UpdateBankInput struct {
 	BankAccountHolder string `json:"bank_account_holder" validate:"required,max=150"`
 }
 
-// MeOutput is the affiliate's own view. The bank number is always masked.
+// MeOutput is the affiliate's own view. The bank number is always masked; email and phone are not
+// part of it (admin-only).
 type MeOutput struct {
 	ID                string     `json:"id"`
+	Username          string     `json:"username"`
+	Name              string     `json:"name"`
 	Status            Status     `json:"status"`
 	Code              string     `json:"code"` // the voucher code once active, else the requested one
 	Link              string     `json:"link,omitempty"`
@@ -103,9 +129,16 @@ type AdminUpdateInput struct {
 	Note              *string `json:"note"`
 }
 
-// AdminAffiliateOutput is one affiliate in the admin list. The bank number is masked.
+// AdminAffiliateOutput is one affiliate in the admin list. The bank number is masked. Username, Name,
+// Email and Phone are the affiliate's own account details (on rows from the old customer-login flow
+// they fall back to the linked user's); UserID/UserName/UserEmail describe that linked customer
+// account and are empty for new sign-ups.
 type AdminAffiliateOutput struct {
 	ID                string     `json:"id"`
+	Username          string     `json:"username"`
+	Name              string     `json:"name"`
+	Email             string     `json:"email"`
+	Phone             string     `json:"phone"`
 	UserID            string     `json:"user_id"`
 	UserName          string     `json:"user_name"`
 	UserEmail         string     `json:"user_email"`
@@ -131,7 +164,7 @@ type AdminAffiliateOutput struct {
 // "Rekening diubah" when the bank changed after the last payout.
 type AdminAffiliateDetail struct {
 	AdminAffiliateOutput
-	UserPhone    string            `json:"user_phone"`
+	UserPhone    string            `json:"user_phone"` // the linked customer account's; see Phone
 	LastPayoutAt *time.Time        `json:"last_payout_at,omitempty"`
 	Commissions  []AdminCommission `json:"commissions"`
 	Payouts      []AdminPayout     `json:"payouts"`

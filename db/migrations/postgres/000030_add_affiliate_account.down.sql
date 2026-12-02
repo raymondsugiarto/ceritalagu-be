@@ -1,0 +1,3 @@
+-- Rollback for 000030: removes affiliate.username, password_hash, name, email, phone and
+-- password_changed_at. Left for the owner to fill in, because this project's tooling never writes
+-- column-removal statements (database-standards.md).

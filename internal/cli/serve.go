@@ -146,7 +146,8 @@ func serve(ctx context.Context) error {
 		pricing.Prices{Normal: cfg.Payment.UnlockPrice, Sale: cfg.Payment.UnlockPrice, MinPayable: pricing.DefaultMinPayable})
 	paymentRepo := payment.NewGormRepository(gdb)
 	affiliateSvc := affiliate.NewService(affiliate.NewGormRepository(gdb, pricingRepo), pricingRepo, userRepo,
-		audit.NewGormRecorder(gdb), mailer, cfg.Notification.SiteURL, log).WithOrderRefs(paymentRepo)
+		audit.NewGormRecorder(gdb), mailer, affiliate.NewSigner(cfg.Security.MasterKey, affiliate.SessionTTL),
+		cfg.Notification.SiteURL, log).WithOrderRefs(paymentRepo)
 	paymentSvc := payment.NewService(paymentRepo, songSvc, userRepo, pricingSvc, gateway, payment.Settings{
 		OrderTTL:      cfg.Payment.OrderTTL,
 		PublicBaseURL: cfg.Payment.PublicBaseURL, NotifyPath: cfg.Payment.Doku.NotifyPath,
@@ -191,7 +192,7 @@ func serve(ctx context.Context) error {
 		admin.NewHandler(adminSvc, guard, cfg.Security.CookieSecure),
 		aiprovider.NewHandler(providerSvc, guard.Require(admin.RoleSuperAdmin), adminID),
 		masterdata.NewHandler(masterSvc, guard.Require(admin.RoleSuperAdmin), adminID),
-		affiliate.NewHandler(affiliateSvc, authSvc, guard.Require(admin.RoleSuperAdmin), adminID),
+		affiliate.NewHandler(affiliateSvc, guard.Require(admin.RoleSuperAdmin), adminID, cfg.Security.CookieSecure),
 		pricing.NewHandler(pricingSvc, guard.Require(admin.RoleSuperAdmin), adminID),
 		prompt.NewHandler(promptSvc, guard.Require(admin.RoleSuperAdmin), adminID),
 		playground.NewHandler(playgroundSvc, guard.Require(admin.RoleSuperAdmin)),

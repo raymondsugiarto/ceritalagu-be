@@ -35,10 +35,13 @@ const (
 	ReasonAccountDisabled       = "account_disabled"
 
 	// Affiliate program.
-	ReasonAffiliateCodeTaken = "affiliate_code_taken"
-	ReasonAffiliateExists    = "affiliate_exists"
-	ReasonAffiliateClosed    = "affiliate_registration_closed"
-	ReasonAffiliateSelfUse   = "affiliate_self_use"
+	ReasonAffiliateCodeTaken     = "affiliate_code_taken"
+	ReasonAffiliateExists        = "affiliate_exists" // no longer returned (customer-login registration removed)
+	ReasonAffiliateClosed        = "affiliate_registration_closed"
+	ReasonAffiliateSelfUse       = "affiliate_self_use"
+	ReasonAffiliatePending       = "affiliate_pending"        // sign-in: still waiting for admin review
+	ReasonAffiliateRejected      = "affiliate_rejected"       // sign-in: rejected; the note is in errors[field=note]
+	ReasonAffiliateUsernameTaken = "affiliate_username_taken" // sign-up: username used by another account
 
 	// Song generation.
 	ReasonDailyQuotaExceeded     = "daily_quota_exceeded"

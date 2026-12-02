@@ -14,14 +14,21 @@ import (
 	"github.com/yourorg/music-api/internal/module/pricing"
 )
 
-// codeLockKey is the pg advisory lock that serialises everything that claims a code (registration,
-// requested-code change, approval). The database has no unique constraints, so this lock plus the
-// re-check inside the transaction is what keeps two people from getting the same code.
+// codeLockKey is the pg advisory lock that serialises everything that claims a code or a username
+// (sign-up, re-apply, approval). The database has no unique constraints, so this lock plus the
+// re-check inside the transaction is what keeps two people from getting the same code or username.
+// One lock for both: a sign-up claims both at once, and a single lock cannot deadlock.
 const codeLockKey int64 = 7_300_029_001
 
 type affiliateRow struct {
 	ID                string         `gorm:"column:id;primaryKey"`
 	UserID            string         `gorm:"column:user_id"`
+	Username          string         `gorm:"column:username"`
+	PasswordHash      string         `gorm:"column:password_hash"`
+	PasswordChangedAt *time.Time     `gorm:"column:password_changed_at"`
+	Name              string         `gorm:"column:name"`
+	Email             string         `gorm:"column:email"`
+	Phone             string         `gorm:"column:phone"`
 	Status            string         `gorm:"column:status"`
 	RequestedCode     string         `gorm:"column:requested_code"`
 	CommissionPercent *int           `gorm:"column:commission_percent"`
@@ -42,7 +49,8 @@ type affiliateRow struct {
 func (affiliateRow) TableName() string { return "affiliate" }
 
 func fromAffiliate(a Affiliate) *affiliateRow {
-	return &affiliateRow{ID: a.ID, UserID: a.UserID, Status: string(a.Status), RequestedCode: a.RequestedCode,
+	return &affiliateRow{ID: a.ID, UserID: a.UserID, Username: a.Username, PasswordHash: a.PasswordHash,
+		PasswordChangedAt: a.PasswordChangedAt, Name: a.Name, Email: a.Email, Phone: a.Phone, Status: string(a.Status), RequestedCode: a.RequestedCode,
 		CommissionPercent: a.CommissionPercent, PromoChannel: a.PromoChannel, BankName: a.BankName,
 		BankAccountNumber: a.BankAccountNumber, BankAccountHolder: a.BankAccountHolder, Note: a.Note,
 		VoucherID: a.VoucherID, BankUpdatedAt: a.BankUpdatedAt, ApprovedAt: a.ApprovedAt, ApprovedBy: a.ApprovedBy,
@@ -50,7 +58,8 @@ func fromAffiliate(a Affiliate) *affiliateRow {
 }
 
 func (m affiliateRow) toAffiliate() Affiliate {
-	return Affiliate{ID: m.ID, UserID: m.UserID, Status: Status(m.Status), RequestedCode: m.RequestedCode,
+	return Affiliate{ID: m.ID, UserID: m.UserID, Username: m.Username, PasswordHash: m.PasswordHash,
+		PasswordChangedAt: m.PasswordChangedAt, Name: m.Name, Email: m.Email, Phone: m.Phone, Status: Status(m.Status), RequestedCode: m.RequestedCode,
 		CommissionPercent: m.CommissionPercent, PromoChannel: m.PromoChannel, BankName: m.BankName,
 		BankAccountNumber: m.BankAccountNumber, BankAccountHolder: m.BankAccountHolder, Note: m.Note,
 		VoucherID: m.VoucherID, BankUpdatedAt: m.BankUpdatedAt, ApprovedAt: m.ApprovedAt, ApprovedBy: m.ApprovedBy,
@@ -86,9 +95,17 @@ func (r *GormRepository) GetByID(ctx context.Context, id string) (Affiliate, err
 	return r.first(ctx, "id = ?", id)
 }
 
-// GetByUser returns the user's affiliate row, ErrNotFound when there is none.
-func (r *GormRepository) GetByUser(ctx context.Context, userID string) (Affiliate, error) {
-	return r.first(ctx, "user_id = ?", userID)
+// ListByUsername returns the live rows with username, newest first.
+func (r *GormRepository) ListByUsername(ctx context.Context, username string) ([]Affiliate, error) {
+	var rows []affiliateRow
+	if err := r.db.WithContext(ctx).Where("username = ?", username).Order("created_at DESC").Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("select affiliates by username: %w", err)
+	}
+	out := make([]Affiliate, len(rows))
+	for i, m := range rows {
+		out[i] = m.toAffiliate()
+	}
+	return out, nil
 }
 
 // List returns live affiliates, newest first; empty status means all.
@@ -108,18 +125,14 @@ func (r *GormRepository) List(ctx context.Context, status Status) ([]Affiliate, 
 	return out, nil
 }
 
-// Create inserts a under the code lock after re-checking the user and the code.
+// Create inserts a under the code lock after re-checking the username and the code.
 func (r *GormRepository) Create(ctx context.Context, a Affiliate) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := lockCodes(tx); err != nil {
 			return err
 		}
-		var n int64
-		if err := tx.Model(&affiliateRow{}).Where("user_id = ?", a.UserID).Count(&n).Error; err != nil {
-			return fmt.Errorf("count affiliates of user: %w", err)
-		}
-		if n > 0 {
-			return ErrAlreadyRegistered
+		if err := checkUsernameFree(tx, a.Username, ""); err != nil {
+			return err
 		}
 		if err := checkCodeFree(tx, a.RequestedCode, ""); err != nil {
 			return err
@@ -131,17 +144,21 @@ func (r *GormRepository) Create(ctx context.Context, a Affiliate) error {
 	})
 }
 
-// Reopen resets a rejected affiliate to pending; the code is re-checked under the code lock.
+// Reopen resets a rejected affiliate to pending; username and code are re-checked under the lock.
+// The username and the password are not written: the applicant proved they own both.
 func (r *GormRepository) Reopen(ctx context.Context, a Affiliate) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := lockCodes(tx); err != nil {
+			return err
+		}
+		if err := checkUsernameFree(tx, a.Username, a.ID); err != nil {
 			return err
 		}
 		if err := checkCodeFree(tx, a.RequestedCode, a.ID); err != nil {
 			return err
 		}
 		return guardedUpdate(tx, a.ID, StatusRejected, map[string]any{
-			"status": string(a.Status), "requested_code": a.RequestedCode, "commission_percent": nil,
+			"status": string(a.Status), "name": a.Name, "email": a.Email, "phone": a.Phone, "requested_code": a.RequestedCode, "commission_percent": nil,
 			"promo_channel": a.PromoChannel, "bank_name": a.BankName, "bank_account_number": a.BankAccountNumber,
 			"bank_account_holder": a.BankAccountHolder, "bank_updated_at": a.BankUpdatedAt, "voucher_id": "",
 			"approved_at": nil, "approved_by": "", "updated_at": a.UpdatedAt})
@@ -153,6 +170,12 @@ func (r *GormRepository) UpdateBank(ctx context.Context, a Affiliate) error {
 	return plainUpdate(r.db.WithContext(ctx), a.ID, map[string]any{
 		"bank_name": a.BankName, "bank_account_number": a.BankAccountNumber,
 		"bank_account_holder": a.BankAccountHolder, "bank_updated_at": a.BankUpdatedAt, "updated_at": a.UpdatedAt})
+}
+
+// SetPassword writes only the password columns, whatever the status.
+func (r *GormRepository) SetPassword(ctx context.Context, id, hash string, at time.Time) error {
+	return plainUpdate(r.db.WithContext(ctx), id, map[string]any{
+		"password_hash": hash, "password_changed_at": at, "updated_at": at})
 }
 
 // UpdateAdmin writes only the fields set in f.
@@ -279,6 +302,20 @@ func checkCodeFree(tx *gorm.DB, code, exceptID string) error {
 	}
 	if n > 0 {
 		return ErrCodeTaken
+	}
+	return nil
+}
+
+// checkUsernameFree returns ErrUsernameTaken when another non-rejected affiliate already uses
+// username. exceptID is the affiliate being written.
+func checkUsernameFree(tx *gorm.DB, username, exceptID string) error {
+	var n int64
+	if err := tx.Model(&affiliateRow{}).Where("username = ? AND status <> ? AND id <> ?", username, string(StatusRejected), exceptID).
+		Count(&n).Error; err != nil {
+		return fmt.Errorf("count affiliates with username: %w", err)
+	}
+	if n > 0 {
+		return ErrUsernameTaken
 	}
 	return nil
 }

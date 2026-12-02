@@ -46,16 +46,6 @@ func (m *memRepo) GetByID(_ context.Context, id string) (Affiliate, error) {
 	}
 	return a, nil
 }
-func (m *memRepo) GetByUser(_ context.Context, userID string) (Affiliate, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for _, a := range m.rows {
-		if a.UserID == userID {
-			return a, nil
-		}
-	}
-	return Affiliate{}, ErrNotFound
-}
 func (m *memRepo) List(_ context.Context, status Status) ([]Affiliate, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -80,18 +70,51 @@ func (m *memRepo) codeTakenLocked(code, exceptID string) bool {
 	}
 	return false
 }
-func (m *memRepo) Create(_ context.Context, a Affiliate) error {
+func (m *memRepo) usernameTakenLocked(username, exceptID string) bool {
+	for _, a := range m.rows {
+		if a.ID != exceptID && a.Status != StatusRejected && a.Username == username {
+			return true
+		}
+	}
+	return false
+}
+func (m *memRepo) ListByUsername(_ context.Context, username string) ([]Affiliate, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for _, x := range m.rows {
-		if x.UserID == a.UserID {
-			return ErrAlreadyRegistered
+	var out []Affiliate
+	for _, a := range m.rows {
+		if a.Username == username {
+			out = append(out, a)
 		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	return out, nil
+}
+
+// Create re-checks the username and the code under the mutex, which stands in for the advisory lock.
+func (m *memRepo) Create(_ context.Context, a Affiliate) error {
+	m.hook()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.usernameTakenLocked(a.Username, "") {
+		return ErrUsernameTaken
 	}
 	if m.codeTakenLocked(a.RequestedCode, "") {
 		return ErrCodeTaken
 	}
 	m.rows[a.ID] = a
+	return nil
+}
+func (m *memRepo) SetPassword(_ context.Context, id, hash string, at time.Time) error {
+	m.hook()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cur, ok := m.rows[id]
+	if !ok {
+		return ErrNotFound
+	}
+	cur.PasswordHash, cur.PasswordChangedAt, cur.UpdatedAt = hash, &at, at
+	m.rows[id] = cur
 	return nil
 }
 
@@ -112,6 +135,9 @@ func (m *memRepo) Reopen(_ context.Context, a Affiliate) error {
 	m.hook()
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.usernameTakenLocked(a.Username, a.ID) {
+		return ErrUsernameTaken
+	}
 	if m.codeTakenLocked(a.RequestedCode, a.ID) {
 		return ErrCodeTaken
 	}
@@ -119,6 +145,7 @@ func (m *memRepo) Reopen(_ context.Context, a Affiliate) error {
 		return err
 	}
 	cur := m.rows[a.ID]
+	cur.Name, cur.Email, cur.Phone = a.Name, a.Email, a.Phone
 	cur.Status, cur.RequestedCode, cur.CommissionPercent, cur.PromoChannel = a.Status, a.RequestedCode, nil, a.PromoChannel
 	cur.BankName, cur.BankAccountNumber, cur.BankAccountHolder = a.BankName, a.BankAccountNumber, a.BankAccountHolder
 	cur.BankUpdatedAt, cur.VoucherID, cur.ApprovedAt, cur.ApprovedBy, cur.UpdatedAt = a.BankUpdatedAt, "", nil, "", a.UpdatedAt
@@ -297,6 +324,7 @@ type rig struct {
 	repo   *memRepo
 	audit  *fakeAudit
 	mailer *fakeMailer
+	signer *Signer
 	rina   user.User
 }
 
@@ -304,20 +332,11 @@ func newRig(t *testing.T) *rig {
 	t.Helper()
 	repo := newMemRepo()
 	rina := user.User{ID: "u-rina", Name: "Rina S.", Email: "rina@example.com", Phone: "0812"}
-	r := &rig{repo: repo, audit: &fakeAudit{}, mailer: &fakeMailer{}, rina: rina}
+	r := &rig{repo: repo, audit: &fakeAudit{}, mailer: &fakeMailer{}, rina: rina,
+		signer: NewSigner("test-master-key", 30*24*time.Hour)}
 	r.svc = NewService(repo, repo, fakeUsers{rina.ID: rina, "u-budi": {ID: "u-budi", Name: "Budi", Email: "budi@example.com"}},
-		r.audit, r.mailer, "https://ceritalagu.test", slog.New(slog.NewTextHandler(io.Discard, nil)))
+		r.audit, r.mailer, r.signer, "https://ceritalagu.test", slog.New(slog.NewTextHandler(io.Discard, nil)))
 	return r
-}
-
-func (r *rig) register(t *testing.T, u user.User, code string) MeOutput {
-	t.Helper()
-	out, err := r.svc.Register(context.Background(), u, RegisterInput{Code: code, PromoChannel: "@rina",
-		BankName: "BCA", BankAccountNumber: "1234567890", BankAccountHolder: "Rina Sari"})
-	if err != nil {
-		t.Fatalf("register %s: %v", code, err)
-	}
-	return out
 }
 
 func wantErr(t *testing.T, err error, status int, reason string) {
@@ -331,95 +350,15 @@ func wantErr(t *testing.T, err error, status int, reason string) {
 	}
 }
 
-func TestRegister_CreatesPending(t *testing.T) {
-	r := newRig(t)
-	out := r.register(t, r.rina, " rina ")
-	if out.Status != StatusPending || out.Code != "RINA" {
-		t.Fatalf("out: %+v", out)
-	}
-	a, err := r.repo.GetByUser(context.Background(), r.rina.ID)
-	if err != nil || a.Status != StatusPending || a.RequestedCode != "RINA" || a.BankAccountNumber != "1234567890" || a.ID == "" {
-		t.Fatalf("row: %+v err %v", a, err)
-	}
-	if out.BankAccountMasked != "•••• 7890" {
-		t.Fatalf("masked: %q", out.BankAccountMasked)
-	}
-}
-
-func TestRegister_InvalidCode(t *testing.T) {
-	r := newRig(t)
-	_, err := r.svc.Register(context.Background(), r.rina, RegisterInput{Code: "a b!", BankName: "BCA",
-		BankAccountNumber: "1234567890", BankAccountHolder: "Rina"})
-	var ae *apperror.Error
-	if !errors.As(err, &ae) || ae.Status != http.StatusUnprocessableEntity {
-		t.Fatalf("want 422, got %v", err)
-	}
-}
-
-func TestRegister_CodeTaken(t *testing.T) {
-	r := newRig(t)
-	r.repo.vouchers["v1"] = pricing.Voucher{ID: "v1", Code: "HEMAT10", Type: pricing.VoucherManual, IsActive: true}
-	_, err := r.svc.Register(context.Background(), r.rina, RegisterInput{Code: "hemat10", BankName: "BCA",
-		BankAccountNumber: "1234567890", BankAccountHolder: "Rina"})
-	wantErr(t, err, http.StatusConflict, apperror.ReasonAffiliateCodeTaken)
-
-	r.register(t, r.rina, "RINA")
-	_, err = r.svc.Register(context.Background(), user.User{ID: "u-budi", Email: "budi@example.com"}, RegisterInput{Code: "rina",
-		BankName: "BCA", BankAccountNumber: "1234567890", BankAccountHolder: "Budi"})
-	wantErr(t, err, http.StatusConflict, apperror.ReasonAffiliateCodeTaken)
-}
-
-func TestRegister_Twice(t *testing.T) {
-	r := newRig(t)
-	r.register(t, r.rina, "RINA")
-	_, err := r.svc.Register(context.Background(), r.rina, RegisterInput{Code: "RINA2", BankName: "BCA",
-		BankAccountNumber: "1234567890", BankAccountHolder: "Rina"})
-	wantErr(t, err, http.StatusConflict, apperror.ReasonAffiliateExists)
-}
-
-func TestRegister_AfterRejectReopensRow(t *testing.T) {
-	r := newRig(t)
-	ctx := context.Background()
-	first := r.register(t, r.rina, "RINA")
-	if err := r.svc.Reject(ctx, "admin1", first.ID, "kurang jelas"); err != nil {
-		t.Fatal(err)
-	}
-	out, err := r.svc.Register(ctx, r.rina, RegisterInput{Code: "RINAB", PromoChannel: "tiktok", BankName: "Mandiri",
-		BankAccountNumber: "9988776655", BankAccountHolder: "Rina Sari"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if out.ID != first.ID || out.Status != StatusPending || out.Code != "RINAB" {
-		t.Fatalf("out: %+v (first %s)", out, first.ID)
-	}
-	a, _ := r.repo.GetByID(ctx, first.ID)
-	if a.Status != StatusPending || a.BankName != "Mandiri" || a.RequestedCode != "RINAB" || a.PromoChannel != "tiktok" {
-		t.Fatalf("row: %+v", a)
-	}
-	if len(r.repo.rows) != 1 {
-		t.Fatalf("rows: %d", len(r.repo.rows))
-	}
-}
-
-func TestRegister_Closed(t *testing.T) {
-	r := newRig(t)
-	if _, err := r.svc.SaveSettings(context.Background(), "admin1", SettingsInput{DefaultCommissionPercent: 10, DefaultDiscountAmount: 10000, Enabled: boolPtr(false)}); err != nil {
-		t.Fatal(err)
-	}
-	_, err := r.svc.Register(context.Background(), r.rina, RegisterInput{Code: "RINA", BankName: "BCA",
-		BankAccountNumber: "1234567890", BankAccountHolder: "Rina"})
-	wantErr(t, err, http.StatusForbidden, apperror.ReasonAffiliateClosed)
-}
-
 func TestApprove_CreatesAffiliateVoucher(t *testing.T) {
 	r := newRig(t)
 	ctx := context.Background()
-	me := r.register(t, r.rina, "RINA")
+	me := r.signUp(t, "rina", "RINA")
 	out, err := r.svc.Approve(ctx, "admin1", me.ID, ApproveInput{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.Status != StatusActive || out.Code != "RINA" || out.DiscountAmount != 10000 || out.VoucherID == "" {
+	if out.Status != StatusActive || out.Code != "RINA" || out.DiscountAmount != 15000 || out.VoucherID == "" {
 		t.Fatalf("out: %+v", out)
 	}
 	v, err := r.repo.GetVoucher(ctx, out.VoucherID)
@@ -427,14 +366,14 @@ func TestApprove_CreatesAffiliateVoucher(t *testing.T) {
 		t.Fatal(err)
 	}
 	if v.Type != pricing.VoucherAffiliate || v.AffiliateID != me.ID || v.Quota != 0 || !v.ExpiresAt.IsZero() ||
-		v.IsPublic || !v.IsActive || v.DiscountAmount != 10000 || v.Code != "RINA" {
+		v.IsPublic || !v.IsActive || v.DiscountAmount != 15000 || v.Code != "RINA" {
 		t.Fatalf("voucher: %+v", v)
 	}
 	a, _ := r.repo.GetByID(ctx, me.ID)
 	if a.Status != StatusActive || a.VoucherID != v.ID || a.ApprovedBy != "admin1" || a.ApprovedAt == nil || a.CommissionPercent != nil {
 		t.Fatalf("affiliate: %+v", a)
 	}
-	if out.EffectivePercent != 10 {
+	if out.EffectivePercent != 20 {
 		t.Fatalf("effective percent: %d", out.EffectivePercent)
 	}
 }
@@ -442,7 +381,7 @@ func TestApprove_CreatesAffiliateVoucher(t *testing.T) {
 func TestApprove_UsesOverrides(t *testing.T) {
 	r := newRig(t)
 	ctx := context.Background()
-	me := r.register(t, r.rina, "RINA")
+	me := r.signUp(t, "rina", "RINA")
 	pct, disc := 15, int64(5000)
 	out, err := r.svc.Approve(ctx, "admin1", me.ID, ApproveInput{Code: "rina15", CommissionPercent: &pct, DiscountAmount: &disc})
 	if err != nil {
@@ -458,7 +397,7 @@ func TestApprove_UsesOverrides(t *testing.T) {
 func TestApprove_RejectsBadInput(t *testing.T) {
 	r := newRig(t)
 	ctx := context.Background()
-	me := r.register(t, r.rina, "RINA")
+	me := r.signUp(t, "rina", "RINA")
 	bad := 101
 	if _, err := r.svc.Approve(ctx, "admin1", me.ID, ApproveInput{CommissionPercent: &bad}); err == nil {
 		t.Fatal("percent 101 accepted")
@@ -480,7 +419,7 @@ func TestApprove_RejectsBadInput(t *testing.T) {
 func TestApprove_OnlyPending(t *testing.T) {
 	r := newRig(t)
 	ctx := context.Background()
-	me := r.register(t, r.rina, "RINA")
+	me := r.signUp(t, "rina", "RINA")
 	if _, err := r.svc.Approve(ctx, "admin1", me.ID, ApproveInput{}); err != nil {
 		t.Fatal(err)
 	}
@@ -494,7 +433,7 @@ func TestApprove_OnlyPending(t *testing.T) {
 func TestSuspend_DeactivatesVoucher(t *testing.T) {
 	r := newRig(t)
 	ctx := context.Background()
-	me := r.register(t, r.rina, "RINA")
+	me := r.signUp(t, "rina", "RINA")
 	out, err := r.svc.Approve(ctx, "admin1", me.ID, ApproveInput{})
 	if err != nil {
 		t.Fatal(err)
@@ -507,14 +446,11 @@ func TestSuspend_DeactivatesVoucher(t *testing.T) {
 	if v.IsActive || a.Status != StatusSuspended || a.Note != "spam" {
 		t.Fatalf("voucher %+v affiliate %+v", v, a)
 	}
-	_, err = r.svc.Register(ctx, r.rina, RegisterInput{Code: "RINA9", BankName: "BCA",
-		BankAccountNumber: "1234567890", BankAccountHolder: "Rina"})
-	wantErr(t, err, http.StatusConflict, apperror.ReasonAffiliateExists)
 }
 
 func TestSuspend_OnlyActive(t *testing.T) {
 	r := newRig(t)
-	me := r.register(t, r.rina, "RINA")
+	me := r.signUp(t, "rina", "RINA")
 	if err := r.svc.Suspend(context.Background(), "admin1", me.ID, ""); err == nil {
 		t.Fatal("suspended a pending affiliate")
 	}
@@ -523,17 +459,17 @@ func TestSuspend_OnlyActive(t *testing.T) {
 func TestUpdateBank_EmailsAndMasks(t *testing.T) {
 	r := newRig(t)
 	ctx := context.Background()
-	r.register(t, r.rina, "RINA")
+	me := r.signUp(t, "rina", "RINA")
 	r.mailer.msgs = nil
 	r.audit.entries = nil
-	out, err := r.svc.UpdateBank(ctx, r.rina, UpdateBankInput{BankName: "Mandiri", BankAccountNumber: "1234 5678 90", BankAccountHolder: "Rina Sari"})
+	out, err := r.svc.UpdateBank(ctx, me, UpdateBankInput{BankName: "Mandiri", BankAccountNumber: "1234 5678 90", BankAccountHolder: "Rina Sari"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if out.BankAccountMasked != "•••• 7890" || out.BankUpdatedAt == nil {
 		t.Fatalf("out: %+v", out)
 	}
-	a, _ := r.repo.GetByUser(ctx, r.rina.ID)
+	a, _ := r.repo.GetByID(ctx, me.ID)
 	if a.BankName != "Mandiri" || a.BankAccountNumber != "1234567890" || a.BankUpdatedAt == nil {
 		t.Fatalf("row: %+v", a)
 	}
@@ -546,8 +482,8 @@ func TestUpdateBank_EmailsAndMasks(t *testing.T) {
 		t.Fatalf("mail: %+v", m)
 	}
 	e, ok := r.audit.last("affiliate.update_bank")
-	if !ok {
-		t.Fatal("no audit entry")
+	if !ok || e.ActorType != "affiliate" || e.ActorID != me.ID {
+		t.Fatalf("audit entry: %+v", e)
 	}
 	dump := fmt.Sprintf("%v", e.Diff)
 	if !strings.Contains(dump, "•••• 7890") || strings.Contains(dump, "1234567890") {
@@ -557,16 +493,16 @@ func TestUpdateBank_EmailsAndMasks(t *testing.T) {
 
 func TestUpdateBank_MailFailureIsNotReturned(t *testing.T) {
 	r := newRig(t)
-	r.register(t, r.rina, "RINA")
+	me := r.signUp(t, "rina", "RINA")
 	r.mailer.err = errors.New("smtp down")
-	if _, err := r.svc.UpdateBank(context.Background(), r.rina, UpdateBankInput{BankName: "BCA", BankAccountNumber: "5550001111", BankAccountHolder: "Rina"}); err != nil {
+	if _, err := r.svc.UpdateBank(context.Background(), me, UpdateBankInput{BankName: "BCA", BankAccountNumber: "5550001111", BankAccountHolder: "Rina"}); err != nil {
 		t.Fatalf("mail failure leaked: %v", err)
 	}
 }
 
 func TestUpdateBank_NoAffiliate(t *testing.T) {
 	r := newRig(t)
-	_, err := r.svc.UpdateBank(context.Background(), r.rina, UpdateBankInput{BankName: "BCA", BankAccountNumber: "5550001111", BankAccountHolder: "Rina"})
+	_, err := r.svc.UpdateBank(context.Background(), Affiliate{ID: "gone", Status: StatusActive}, UpdateBankInput{BankName: "BCA", BankAccountNumber: "5550001111", BankAccountHolder: "Rina"})
 	var ae *apperror.Error
 	if !errors.As(err, &ae) || ae.Status != http.StatusNotFound {
 		t.Fatalf("want 404, got %v", err)
@@ -577,7 +513,7 @@ func TestSettings_Defaults(t *testing.T) {
 	r := newRig(t)
 	ctx := context.Background()
 	s, err := r.svc.Settings(ctx)
-	if err != nil || s != (Settings{DefaultCommissionPercent: 10, DefaultDiscountAmount: 10000, Enabled: true}) {
+	if err != nil || s != (Settings{DefaultCommissionPercent: 20, DefaultDiscountAmount: 15000, Enabled: true}) {
 		t.Fatalf("defaults: %+v %v", s, err)
 	}
 	_, err = r.svc.SaveSettings(ctx, "admin1", SettingsInput{DefaultCommissionPercent: 101, DefaultDiscountAmount: 10000, Enabled: boolPtr(true)})
@@ -604,7 +540,7 @@ func TestSettings_Defaults(t *testing.T) {
 func TestAdminUpdate_ChangesPercentDiscountNote(t *testing.T) {
 	r := newRig(t)
 	ctx := context.Background()
-	me := r.register(t, r.rina, "RINA")
+	me := r.signUp(t, "rina", "RINA")
 	out, _ := r.svc.Approve(ctx, "admin1", me.ID, ApproveInput{})
 	pct, disc, note := 20, int64(8000), "teman"
 	got, err := r.svc.AdminUpdate(ctx, "admin1", me.ID, AdminUpdateInput{CommissionPercent: &pct, DiscountAmount: &disc, Note: &note})
@@ -625,7 +561,7 @@ func TestAdminUpdate_ChangesPercentDiscountNote(t *testing.T) {
 func TestRevealAccount_Audited(t *testing.T) {
 	r := newRig(t)
 	ctx := context.Background()
-	me := r.register(t, r.rina, "RINA")
+	me := r.signUp(t, "rina", "RINA")
 	n, err := r.svc.RevealAccount(ctx, "admin1", me.ID)
 	if err != nil || n != "1234567890" {
 		t.Fatalf("reveal: %q %v", n, err)
@@ -639,8 +575,8 @@ func TestRevealAccount_Audited(t *testing.T) {
 func TestAdminList_MasksAccountAndFiltersStatus(t *testing.T) {
 	r := newRig(t)
 	ctx := context.Background()
-	me := r.register(t, r.rina, "RINA")
-	r.register(t, user.User{ID: "u-budi", Email: "budi@example.com"}, "BUDI")
+	me := r.signUp(t, "rina", "RINA")
+	r.signUp(t, "budi", "BUDI")
 	if _, err := r.svc.Approve(ctx, "admin1", me.ID, ApproveInput{}); err != nil {
 		t.Fatal(err)
 	}
@@ -649,7 +585,8 @@ func TestAdminList_MasksAccountAndFiltersStatus(t *testing.T) {
 		t.Fatalf("all: %v %v", all, err)
 	}
 	pending, _ := r.svc.AdminList(ctx, StatusPending)
-	if len(pending) != 1 || pending[0].Code != "BUDI" || pending[0].UserName != "Budi" {
+	if len(pending) != 1 || pending[0].Code != "BUDI" || pending[0].Name != "Budi" || pending[0].Username != "budi" ||
+		pending[0].Email != "budi@example.com" || pending[0].UserID != "" {
 		t.Fatalf("pending: %+v", pending)
 	}
 	for _, o := range all {
@@ -658,7 +595,7 @@ func TestAdminList_MasksAccountAndFiltersStatus(t *testing.T) {
 		}
 	}
 	d, err := r.svc.AdminGet(ctx, me.ID)
-	if err != nil || d.UserPhone != "0812" || d.DiscountAmount != 10000 {
+	if err != nil || d.Phone != me.Phone || d.Username != "rina" || d.DiscountAmount != 15000 {
 		t.Fatalf("detail: %+v %v", d, err)
 	}
 	if _, err := r.svc.AdminList(ctx, "bogus"); err == nil {
@@ -693,7 +630,7 @@ func conflictMsg(t *testing.T, err error) {
 
 func TestApprove_AfterRejectConflicts(t *testing.T) {
 	r := newRig(t)
-	me := r.register(t, r.rina, "RINA")
+	me := r.signUp(t, "rina", "RINA")
 	r.repo.onWrite = func() { r.repo.onWrite = nil; r.repo.setStatus(me.ID, StatusRejected) }
 	_, err := r.svc.Approve(context.Background(), "admin1", me.ID, ApproveInput{})
 	conflictMsg(t, err)
@@ -708,7 +645,7 @@ func TestApprove_AfterRejectConflicts(t *testing.T) {
 func TestApprove_Twice_SecondConflicts(t *testing.T) {
 	r := newRig(t)
 	ctx := context.Background()
-	me := r.register(t, r.rina, "RINA")
+	me := r.signUp(t, "rina", "RINA")
 	// the second approve (other code) read the row while it was still pending
 	r.repo.onWrite = func() {
 		r.repo.onWrite = nil
@@ -725,7 +662,7 @@ func TestApprove_Twice_SecondConflicts(t *testing.T) {
 
 func TestReject_AfterApproveConflicts(t *testing.T) {
 	r := newRig(t)
-	me := r.register(t, r.rina, "RINA")
+	me := r.signUp(t, "rina", "RINA")
 	r.repo.onWrite = func() { r.repo.onWrite = nil; r.repo.setStatus(me.ID, StatusActive) }
 	conflictMsg(t, r.svc.Reject(context.Background(), "admin1", me.ID, "x"))
 	if a, _ := r.repo.GetByID(context.Background(), me.ID); a.Status != StatusActive {
@@ -736,7 +673,7 @@ func TestReject_AfterApproveConflicts(t *testing.T) {
 func TestSuspend_WhenAlreadySuspendedConflicts(t *testing.T) {
 	r := newRig(t)
 	ctx := context.Background()
-	me := r.register(t, r.rina, "RINA")
+	me := r.signUp(t, "rina", "RINA")
 	if _, err := r.svc.Approve(ctx, "admin1", me.ID, ApproveInput{}); err != nil {
 		t.Fatal(err)
 	}
@@ -744,25 +681,10 @@ func TestSuspend_WhenAlreadySuspendedConflicts(t *testing.T) {
 	conflictMsg(t, r.svc.Suspend(ctx, "admin1", me.ID, "x"))
 }
 
-func TestReopen_OnlyWhileRejected(t *testing.T) {
-	r := newRig(t)
-	ctx := context.Background()
-	me := r.register(t, r.rina, "RINA")
-	if err := r.svc.Reject(ctx, "admin1", me.ID, "x"); err != nil {
-		t.Fatal(err)
-	}
-	r.repo.onWrite = func() { r.repo.onWrite = nil; r.repo.setStatus(me.ID, StatusSuspended) }
-	_, err := r.svc.Register(ctx, r.rina, RegisterInput{Code: "NEWC", BankName: "BCA", BankAccountNumber: "1234567890", BankAccountHolder: "R"})
-	conflictMsg(t, err)
-	if a, _ := r.repo.GetByID(ctx, me.ID); a.Status != StatusSuspended {
-		t.Fatalf("status: %s", a.Status)
-	}
-}
-
 func TestUpdateBank_DoesNotTouchStatus(t *testing.T) {
 	r := newRig(t)
 	ctx := context.Background()
-	me := r.register(t, r.rina, "RINA")
+	me := r.signUp(t, "rina", "RINA")
 	if _, err := r.svc.Approve(ctx, "admin1", me.ID, ApproveInput{}); err != nil {
 		t.Fatal(err)
 	}
@@ -773,7 +695,7 @@ func TestUpdateBank_DoesNotTouchStatus(t *testing.T) {
 			t.Errorf("suspend: %v", err)
 		}
 	}
-	if _, err := r.svc.UpdateBank(ctx, r.rina, UpdateBankInput{BankName: "BNI", BankAccountNumber: "5550001111", BankAccountHolder: "Rina"}); err != nil {
+	if _, err := r.svc.UpdateBank(ctx, me, UpdateBankInput{BankName: "BNI", BankAccountNumber: "5550001111", BankAccountHolder: "Rina"}); err != nil {
 		t.Fatal(err)
 	}
 	a, _ := r.repo.GetByID(ctx, me.ID)
@@ -786,7 +708,7 @@ func TestUpdateBank_DoesNotTouchStatus(t *testing.T) {
 func TestAdminUpdate_DoesNotTouchStatus(t *testing.T) {
 	r := newRig(t)
 	ctx := context.Background()
-	me := r.register(t, r.rina, "RINA")
+	me := r.signUp(t, "rina", "RINA")
 	if _, err := r.svc.Approve(ctx, "admin1", me.ID, ApproveInput{}); err != nil {
 		t.Fatal(err)
 	}
@@ -959,7 +881,7 @@ func TestSaveSettings_NilEnabledKeepsCurrent(t *testing.T) {
 func TestAdminUpdate_AfterSuspendKeepsVoucherInactive(t *testing.T) {
 	r := newRig(t)
 	ctx := context.Background()
-	me := r.register(t, r.rina, "RINA")
+	me := r.signUp(t, "rina", "RINA")
 	out, _ := r.svc.Approve(ctx, "admin1", me.ID, ApproveInput{})
 	// the admin's read sees an active voucher; a suspend lands before the discount write
 	r.repo.onWrite = func() {
