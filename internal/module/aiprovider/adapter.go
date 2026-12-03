@@ -25,6 +25,8 @@ type Config struct {
 type LyricsStyleRequest struct {
 	SystemPrompt string
 	UserPrompt   string
+	Language     string // id | en: the song language; adapters that write the song in one call need it
+	StylePrompt  string // style decided before the call from the answers; used by adapters that render audio
 }
 
 // LyricsStyleResult is the structured output the lyrics & style AI must return.
@@ -36,6 +38,9 @@ type LyricsStyleResult struct {
 	Language    string // id | en
 	Mood        string
 	Raw         string // provider response, kept for debugging in the admin job detail
+	// Music is set when the lyrics provider also rendered the song in the same call (Lyria as lyrics
+	// writer). The pipeline then skips the music step and uses this audio.
+	Music *MusicResult
 }
 
 // MusicRequest is the input of the music AI.

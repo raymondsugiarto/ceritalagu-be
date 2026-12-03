@@ -43,12 +43,22 @@ const (
 
 // Register adds the Lyria music adapter to r.
 func Register(r *aiprovider.Registry) {
-	r.RegisterMusic(aiprovider.AdapterLyriaMusic, NewMusicAdapter(&http.Client{}))
+	a := NewMusicAdapter(&http.Client{})
+	r.RegisterMusic(aiprovider.AdapterLyriaMusic, a)
+	r.RegisterLyricsStyle(aiprovider.AdapterLyriaSong, a)
 }
 
 // Catalog describes the Lyria adapter for the admin provider form.
 func Catalog() []aiprovider.AdapterInfo {
 	return []aiprovider.AdapterInfo{
+		{Type: aiprovider.AdapterLyriaSong, Category: aiprovider.CategoryLyricsStyle, Label: "Google Lyria (lirik + musik)",
+			Help:           "Satu panggilan Lyria membuat lirik dan lagu. Saat ini provider ini dipakai untuk lirik, jadi provider musik tidak dipakai. Timeout minimal 300 detik.",
+			DefaultBaseURL: DefaultBaseURL, DefaultModel: DefaultModel, Models: []string{DefaultModel},
+			Params: []aiprovider.ParamSpec{
+				{Key: "format", Label: "Format audio", Kind: aiprovider.ParamString, Options: []string{"mp3", "wav"}, Placeholder: "mp3"},
+				{Key: "extra_instructions", Label: "Instruksi tambahan", Kind: aiprovider.ParamText,
+					Help: "Ditambahkan ke prompt setiap job."},
+			}},
 		{Type: aiprovider.AdapterLyriaMusic, Category: aiprovider.CategoryMusic, Label: "Google Lyria",
 			DefaultBaseURL: DefaultBaseURL, DefaultModel: DefaultModel, Models: []string{DefaultModel, ClipModel},
 			Params: []aiprovider.ParamSpec{
@@ -128,6 +138,30 @@ func (a *MusicAdapter) GenerateMusic(ctx context.Context, req aiprovider.MusicRe
 	if strings.TrimSpace(req.Lyrics) == "" {
 		return aiprovider.MusicResult{}, &aiprovider.Error{Kind: aiprovider.KindInvalidRequest, Provider: providerName, Message: "lyrics are required"}
 	}
+	res, _, err := a.call(ctx, cfg, BuildPrompt(req, stringParam(cfg.Params, "extra_instructions", "")))
+	return res, err
+}
+
+// GenerateLyricsStyle writes the lyrics and the song in one Lyria call (lyrics_style category).
+// The title and style are not written by Lyria: the pipeline sets them from the answers, so only
+// the lyrics and the audio come back here. The lyrics are converted from Lyria's own section
+// labels to the [Verse]/[Chorus] tags the rest of the pipeline reads.
+func (a *MusicAdapter) GenerateLyricsStyle(ctx context.Context, req aiprovider.LyricsStyleRequest, cfg aiprovider.Config) (aiprovider.LyricsStyleResult, error) {
+	res, text, err := a.call(ctx, cfg, lyricsSongPrompt(req, stringParam(cfg.Params, "extra_instructions", "")))
+	if err != nil {
+		return aiprovider.LyricsStyleResult{}, err
+	}
+	lyrics, perr := ParseSongText(text)
+	if perr != nil {
+		return aiprovider.LyricsStyleResult{Raw: text}, &aiprovider.Error{Kind: aiprovider.KindInvalidOutput, Provider: providerName,
+			Message: "lyrics not readable: " + perr.Error()}
+	}
+	return aiprovider.LyricsStyleResult{Lyrics: lyrics, Raw: text, Music: &res}, nil
+}
+
+// call sends one prompt and returns the first audio part plus all text parts (the lyrics, when
+// the model writes them). The docs say not to assume part order, so every part is scanned.
+func (a *MusicAdapter) call(ctx context.Context, cfg aiprovider.Config, prompt string) (aiprovider.MusicResult, string, error) {
 	format := stringParam(cfg.Params, "format", "mp3")
 	gc := generationConfig{ResponseModalities: []string{"AUDIO", "TEXT"}}
 	switch format {
@@ -135,41 +169,47 @@ func (a *MusicAdapter) GenerateMusic(ctx context.Context, req aiprovider.MusicRe
 	case "wav":
 		gc.ResponseFormat = &responseFormat{Audio: audioFormat{MimeType: "AUDIO_WAV"}}
 	default:
-		return aiprovider.MusicResult{}, &aiprovider.Error{Kind: aiprovider.KindInvalidRequest, Provider: providerName,
+		return aiprovider.MusicResult{}, "", &aiprovider.Error{Kind: aiprovider.KindInvalidRequest, Provider: providerName,
 			Message: fmt.Sprintf("format %q is not supported (mp3|wav)", format)}
 	}
 	in := generateRequest{
-		Contents:         []content{{Parts: []part{{Text: BuildPrompt(req, stringParam(cfg.Params, "extra_instructions", ""))}}}},
+		Contents:         []content{{Parts: []part{{Text: prompt}}}},
 		GenerationConfig: gc,
 	}
 
 	model := modelOr(cfg.Model)
 	var out generateResponse
 	if err := a.do(ctx, cfg, http.MethodPost, "/models/"+url.PathEscape(model)+":generateContent", in, &out); err != nil {
-		return aiprovider.MusicResult{}, err
+		return aiprovider.MusicResult{}, "", err
 	}
 	if r := out.PromptFeedback.BlockReason; r != "" {
-		return aiprovider.MusicResult{}, &aiprovider.Error{Kind: aiprovider.KindContentFlagged, Provider: providerName, Message: "prompt blocked: " + r}
+		return aiprovider.MusicResult{}, "", &aiprovider.Error{Kind: aiprovider.KindContentFlagged, Provider: providerName, Message: "prompt blocked: " + r}
 	}
 	if len(out.Candidates) == 0 {
-		return aiprovider.MusicResult{}, &aiprovider.Error{Kind: aiprovider.KindInvalidOutput, Provider: providerName, Message: "no candidates"}
+		return aiprovider.MusicResult{}, "", &aiprovider.Error{Kind: aiprovider.KindInvalidOutput, Provider: providerName, Message: "no candidates"}
 	}
 	cand := out.Candidates[0]
-	// The docs say not to assume part order: scan every part for the audio.
+	var text strings.Builder
+	var music *aiprovider.MusicResult
 	for _, p := range cand.Content.Parts {
-		if p.InlineData == nil || p.InlineData.Data == "" {
-			continue
+		if p.InlineData != nil && p.InlineData.Data != "" && music == nil {
+			audio, err := base64.StdEncoding.DecodeString(p.InlineData.Data)
+			if err != nil {
+				return aiprovider.MusicResult{}, "", &aiprovider.Error{Kind: aiprovider.KindInvalidOutput, Provider: providerName, Message: "audio is not valid base64", Err: err}
+			}
+			music = &aiprovider.MusicResult{Audio: audio, Format: formatOf(p.InlineData.MimeType, format)}
 		}
-		audio, err := base64.StdEncoding.DecodeString(p.InlineData.Data)
-		if err != nil {
-			return aiprovider.MusicResult{}, &aiprovider.Error{Kind: aiprovider.KindInvalidOutput, Provider: providerName, Message: "audio is not valid base64", Err: err}
+		if p.Text != "" && p.InlineData == nil {
+			text.WriteString(p.Text)
 		}
-		return aiprovider.MusicResult{Audio: audio, Format: formatOf(p.InlineData.MimeType, format)}, nil
+	}
+	if music != nil {
+		return *music, text.String(), nil
 	}
 	if isSafetyFinish(cand.FinishReason) {
-		return aiprovider.MusicResult{}, &aiprovider.Error{Kind: aiprovider.KindContentFlagged, Provider: providerName, Message: "output blocked: " + cand.FinishReason}
+		return aiprovider.MusicResult{}, "", &aiprovider.Error{Kind: aiprovider.KindContentFlagged, Provider: providerName, Message: "output blocked: " + cand.FinishReason}
 	}
-	return aiprovider.MusicResult{}, &aiprovider.Error{Kind: aiprovider.KindInvalidOutput, Provider: providerName,
+	return aiprovider.MusicResult{}, "", &aiprovider.Error{Kind: aiprovider.KindInvalidOutput, Provider: providerName,
 		Message: fmt.Sprintf("no audio in response (finishReason %q)", cand.FinishReason)}
 }
 
@@ -197,6 +237,32 @@ func BuildPrompt(req aiprovider.MusicRequest, extra string) string {
 	b.WriteString("Sing exactly the following lyrics, in order. The tags in square brackets ([Verse], [Chorus], ...) " +
 		"mark the song structure and are not sung.\n\nLyrics:\n")
 	b.WriteString(strings.TrimSpace(req.Lyrics))
+	return b.String()
+}
+
+// lyricsSongPrompt asks Lyria to write the lyrics and sing them. The JSON contract of the lyrics
+// template does not apply here (Lyria returns text and audio, not JSON), so the rules that matter
+// for the song are stated in this prompt; the customer's answers come from the rendered user prompt.
+func lyricsSongPrompt(req aiprovider.LyricsStyleRequest, extra string) string {
+	lang := "Indonesian"
+	if req.Language == "en" {
+		lang = "English"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Write original lyrics in %s and sing them as one complete song. ", lang)
+	fmt.Fprintf(&b, "Use only %s in the lyrics: no other languages, no English phrases unless the song is in English, no non-Latin script. ", lang)
+	b.WriteString("Every line must be finished and singable, with no blanks or placeholders. ")
+	b.WriteString("Mention the recipient by name or nickname naturally, at least in the chorus. ")
+	b.WriteString("Mark the song structure with section tags such as [Verse], [Chorus], [Bridge] on their own lines; the tags are not sung. ")
+	b.WriteString("No profanity, hate, sexual content, or real public figures.\n\n")
+	if s := strings.TrimSpace(req.StylePrompt); s != "" {
+		b.WriteString("Musical style: " + s + "\n\n")
+	}
+	if e := strings.TrimSpace(extra); e != "" {
+		b.WriteString(e + "\n\n")
+	}
+	b.WriteString("Song details from the customer:\n")
+	b.WriteString(strings.TrimSpace(req.UserPrompt))
 	return b.String()
 }
 

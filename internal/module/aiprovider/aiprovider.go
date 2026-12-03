@@ -50,6 +50,7 @@ const (
 	AdapterMiniMaxMusic AdapterType = "minimax_music"
 	AdapterGeminiText   AdapterType = "gemini_text"
 	AdapterLyriaMusic   AdapterType = "lyria_music"
+	AdapterLyriaSong    AdapterType = "lyria_song" // lyrics + music in one Lyria call (lyrics_style category)
 	AdapterMuapiSuno    AdapterType = "muapi_suno"
 	AdapterSunoAPISuno  AdapterType = "sunoapi_suno"
 )

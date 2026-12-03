@@ -140,14 +140,21 @@ func (p *Pipeline) run(ctx context.Context, job *song.Job) (song.Song, *song.Alt
 		return song.Song{}, nil, err
 	}
 
-	// 2. Music.
-	if err := p.setStatus(ctx, job, song.JobGeneratingMusic); err != nil {
-		return song.Song{}, nil, err
-	}
-	p.log.Info("song job step", "job_id", job.ID, "step", "music")
-	music, err := p.music(ctx, job, ls)
-	if err != nil {
-		return song.Song{}, nil, err
+	// 2. Music. A lyrics provider that also rendered the song (Lyria) has already done this step.
+	var music aiprovider.MusicResult
+	if ls.Music != nil {
+		p.log.Info("song job step", "job_id", job.ID, "step", "music_from_lyrics_call")
+		music = *ls.Music
+	} else {
+		if err := p.setStatus(ctx, job, song.JobGeneratingMusic); err != nil {
+			return song.Song{}, nil, err
+		}
+		p.log.Info("song job step", "job_id", job.ID, "step", "music")
+		m, err := p.music(ctx, job, ls)
+		if err != nil {
+			return song.Song{}, nil, err
+		}
+		music = m
 	}
 
 	// 3. Store full audio + preview.
@@ -179,10 +186,12 @@ func (p *Pipeline) lyricsStyle(ctx context.Context, job *song.Job, a questionnai
 	job.PromptTemplateID, job.LyricsProviderSnapshot = tpl.ID, prov.Snapshot()
 
 	system, user := prompt.Render(tpl, a, hints)
+	title, style := songTitle(a), songStyle(a, hints)
+	req := aiprovider.LyricsStyleRequest{SystemPrompt: system, UserPrompt: user, Language: lyricsLang(a.Language), StylePrompt: style}
 	var res aiprovider.LyricsStyleResult
 	err = p.retry(ctx, prov.Config.MaxRetries, "lyrics_style", func() error {
 		var callErr error
-		res, callErr = adapter.GenerateLyricsStyle(ctx, aiprovider.LyricsStyleRequest{SystemPrompt: system, UserPrompt: user}, prov.Config)
+		res, callErr = adapter.GenerateLyricsStyle(ctx, req, prov.Config)
 		if callErr != nil {
 			return callErr
 		}
@@ -197,6 +206,12 @@ func (p *Pipeline) lyricsStyle(ctx context.Context, job *song.Job, a questionnai
 	})
 	if err != nil {
 		return aiprovider.LyricsStyleResult{}, fmt.Errorf("generate lyrics & style: %w", err)
+	}
+	if res.Music != nil {
+		// Lyria wrote the lyrics and the song in one call: title and style come from the answers,
+		// and the music provider snapshot is the lyrics provider itself.
+		res.Title, res.StylePrompt, res.Language = title, style, req.Language
+		job.MusicProviderSnapshot = prov.Snapshot()
 	}
 	res = applyVoice(res, a.Voice)
 	job.LyricsStyleOutput = map[string]any{
@@ -368,6 +383,50 @@ func lyricsLang(l questionnaire.Language) string {
 		return "en"
 	}
 	return "id"
+}
+
+// songTitle is the title for a song rendered without the title in the AI reply (Lyria writes no
+// title): "Untuk <nama>", using the nickname when there is one.
+func songTitle(a questionnaire.Answers) string {
+	name := strings.TrimSpace(a.RecipientNickname)
+	if name == "" {
+		name = strings.TrimSpace(a.RecipientName)
+	}
+	if name == "" {
+		if a.Language == questionnaire.LanguageEN {
+			return "A Special Song"
+		}
+		return "Lagu Spesial"
+	}
+	title := "Untuk " + name
+	if a.Language == questionnaire.LanguageEN {
+		title = "For " + name
+	}
+	if r := []rune(title); len(r) > 255 {
+		title = string(r[:255])
+	}
+	return title
+}
+
+// songStyle builds the style prompt from the answers: the genre and mood hints from master data
+// plus the customer's vocal choice. Used when the AI reply has no style (Lyria).
+func songStyle(a questionnaire.Answers, h prompt.Hints) string {
+	var parts []string
+	for _, s := range []string{h.Genre, h.Mood} {
+		if s = strings.TrimSpace(s); s != "" {
+			parts = append(parts, s)
+		}
+	}
+	switch a.Voice {
+	case questionnaire.VoiceMale:
+		parts = append(parts, "male vocal")
+	case questionnaire.VoiceFemale:
+		parts = append(parts, "female vocal")
+	}
+	if len(parts) == 0 {
+		return "warm pop ballad, heartfelt"
+	}
+	return strings.Join(parts, ", ")
 }
 
 // applyVoice enforces the customer's voice choice; "surprise" keeps the AI's pick.
