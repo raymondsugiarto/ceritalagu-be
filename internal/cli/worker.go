@@ -17,6 +17,7 @@ import (
 	"github.com/yourorg/music-api/internal/logger"
 	"github.com/yourorg/music-api/internal/mail"
 	"github.com/yourorg/music-api/internal/module/aiprovider"
+	"github.com/yourorg/music-api/internal/module/aiprovider/gemini"
 	"github.com/yourorg/music-api/internal/module/aiprovider/lyria"
 	"github.com/yourorg/music-api/internal/module/aiprovider/minimax"
 	"github.com/yourorg/music-api/internal/module/aiprovider/muapi"
@@ -71,6 +72,7 @@ func work(ctx context.Context) error {
 
 	registry := aiprovider.NewRegistry()
 	minimax.Register(registry)
+	gemini.Register(registry)
 	lyria.Register(registry)
 	muapi.Register(registry)
 	sunoapi.Register(registry)

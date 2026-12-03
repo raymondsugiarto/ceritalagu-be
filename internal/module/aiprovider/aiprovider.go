@@ -48,6 +48,7 @@ type AdapterType string
 const (
 	AdapterMiniMaxText  AdapterType = "minimax_text"
 	AdapterMiniMaxMusic AdapterType = "minimax_music"
+	AdapterGeminiText   AdapterType = "gemini_text"
 	AdapterLyriaMusic   AdapterType = "lyria_music"
 	AdapterMuapiSuno    AdapterType = "muapi_suno"
 	AdapterSunoAPISuno  AdapterType = "sunoapi_suno"

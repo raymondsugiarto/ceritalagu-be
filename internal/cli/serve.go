@@ -23,6 +23,7 @@ import (
 	"github.com/yourorg/music-api/internal/module/admin"
 	"github.com/yourorg/music-api/internal/module/affiliate"
 	"github.com/yourorg/music-api/internal/module/aiprovider"
+	"github.com/yourorg/music-api/internal/module/aiprovider/gemini"
 	"github.com/yourorg/music-api/internal/module/aiprovider/lyria"
 	"github.com/yourorg/music-api/internal/module/aiprovider/minimax"
 	"github.com/yourorg/music-api/internal/module/aiprovider/muapi"
@@ -113,6 +114,7 @@ func serve(ctx context.Context) error {
 	guard := admin.NewGuard(adminSvc)
 	adapters := aiprovider.NewRegistry()
 	minimax.Register(adapters)
+	gemini.Register(adapters)
 	lyria.Register(adapters)
 	muapi.Register(adapters)
 	sunoapi.Register(adapters)
@@ -225,6 +227,7 @@ func serve(ctx context.Context) error {
 func catalog() []aiprovider.AdapterInfo {
 	var out []aiprovider.AdapterInfo
 	out = append(out, minimax.Catalog()...)
+	out = append(out, gemini.Catalog()...)
 	out = append(out, lyria.Catalog()...)
 	out = append(out, muapi.Catalog()...)
 	return append(out, sunoapi.Catalog()...)
