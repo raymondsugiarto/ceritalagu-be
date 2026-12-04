@@ -26,7 +26,7 @@ type Store interface {
 	Get(ctx context.Context, id string) (Template, error)
 	Create(ctx context.Context, t Template) (Template, error)
 	Activate(ctx context.Context, id string) error
-	DeactivateAll(ctx context.Context) error
+	DeactivateScope(ctx context.Context, adapterType string) error
 	Archive(ctx context.Context, id string) error
 	Hints(ctx context.Context, a questionnaire.Answers) (Hints, error)
 }
@@ -76,29 +76,41 @@ func (s *Service) WithPlaygroundSaver(p PlaygroundSaver) *Service {
 	return s
 }
 
-// List returns every version, the default and the placeholders.
+// List returns every version, the scopes with their defaults, and the placeholders.
 func (s *Service) List(ctx context.Context) (ListOutput, error) {
 	ts, err := s.store.List(ctx)
 	if err != nil {
 		return ListOutput{}, apperror.Internal(err)
 	}
-	out := ListOutput{Versions: make([]TemplateOutput, len(ts)), Default: toOutput(Default), DefaultInUse: true,
-		Placeholders: Placeholders}
+	active := map[string]bool{}
+	out := ListOutput{Versions: make([]TemplateOutput, len(ts)), Placeholders: Placeholders}
 	for i, t := range ts {
 		out.Versions[i] = toOutput(t)
 		if t.IsActive {
-			out.DefaultInUse = false
+			active[t.AdapterType] = true
 		}
 	}
-	out.Default.IsActive = out.DefaultInUse
+	for _, sc := range Scopes {
+		so := ScopeOutput{AdapterType: sc.AdapterType, Label: sc.Label, Help: sc.Help, Standalone: sc.Standalone,
+			Default: toOutput(sc.Default), DefaultInUse: !active[sc.AdapterType]}
+		// The built-in default is "active" when the scope's adapters really use it: a non-standalone
+		// scope without a version of its own uses the general scope instead.
+		so.Default.IsActive = so.DefaultInUse && (sc.Standalone || sc.AdapterType == GeneralScope)
+		out.Scopes = append(out.Scopes, so)
+	}
+	out.Default, out.DefaultInUse = out.Scopes[0].Default, out.Scopes[0].DefaultInUse
 	return out, nil
 }
 
 // Create saves a new version. Unknown placeholders are rejected: they would reach the AI as-is.
 func (s *Service) Create(ctx context.Context, actorID string, in CreateVersionInput) (TemplateOutput, error) {
 	t := Template{Name: strings.TrimSpace(in.Name), SystemPrompt: strings.TrimSpace(in.SystemPrompt),
-		UserPrompt: strings.TrimSpace(in.UserPrompt), Note: strings.TrimSpace(in.Note), CreatedByAdminID: actorID}
+		UserPrompt: strings.TrimSpace(in.UserPrompt), Note: strings.TrimSpace(in.Note),
+		AdapterType: strings.TrimSpace(in.AdapterType), CreatedByAdminID: actorID}
 	var details []apperror.ErrorDetail
+	if _, ok := ScopeOf(t.AdapterType); !ok {
+		details = append(details, apperror.ErrorDetail{Field: "adapter_type", Message: "AI tidak dikenal: " + t.AdapterType})
+	}
 	check := func(field, v string) {
 		if v == "" {
 			details = append(details, apperror.ErrorDetail{Field: field, Message: "is required"})
@@ -120,7 +132,7 @@ func (s *Service) Create(ctx context.Context, actorID string, in CreateVersionIn
 	if err != nil {
 		return TemplateOutput{}, apperror.Internal(err)
 	}
-	s.record(ctx, actorID, "create", t.ID, map[string]any{"version": t.Version, "name": t.Name, "note": t.Note})
+	s.record(ctx, actorID, "create", t.ID, map[string]any{"version": t.Version, "name": t.Name, "note": t.Note, "adapter_type": t.AdapterType})
 	if in.Activate {
 		if err := s.store.Activate(ctx, t.ID); err != nil {
 			return TemplateOutput{}, mapErr(err)
@@ -145,12 +157,16 @@ func (s *Service) Activate(ctx context.Context, actorID, id string) (TemplateOut
 	return toOutput(t), nil
 }
 
-// UseDefault turns every saved version off; new jobs use the built-in Default.
-func (s *Service) UseDefault(ctx context.Context, actorID string) error {
-	if err := s.store.DeactivateAll(ctx); err != nil {
+// UseDefault turns every version of one scope off: its adapters fall back to the general version
+// or the built-in default (see Resolve).
+func (s *Service) UseDefault(ctx context.Context, actorID, adapterType string) error {
+	if _, ok := ScopeOf(adapterType); !ok {
+		return apperror.BadRequest("AI tidak dikenal: " + adapterType)
+	}
+	if err := s.store.DeactivateScope(ctx, adapterType); err != nil {
 		return apperror.Internal(err)
 	}
-	s.record(ctx, actorID, "use_default", "", nil)
+	s.record(ctx, actorID, "use_default", "", map[string]any{"adapter_type": adapterType})
 	return nil
 }
 
@@ -177,7 +193,7 @@ func (s *Service) Preview(ctx context.Context, in PlaygroundInput) (RenderOutput
 	if err != nil {
 		return RenderOutput{}, apperror.Internal(err)
 	}
-	system, user := Render(Template{SystemPrompt: in.SystemPrompt, UserPrompt: in.UserPrompt}, a, hints)
+	system, user := Render(Template{SystemPrompt: in.SystemPrompt, UserPrompt: in.UserPrompt, AdapterType: in.AdapterType}, a, hints)
 	unknown := UnknownPlaceholders(in.SystemPrompt + "\n" + in.UserPrompt)
 	if unknown == nil {
 		unknown = []string{}

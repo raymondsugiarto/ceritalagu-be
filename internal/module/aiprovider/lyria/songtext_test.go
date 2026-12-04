@@ -110,3 +110,27 @@ func TestGenerateLyricsStyle_OneCall(t *testing.T) {
 		t.Fatalf("language or style missing from the prompt: %s", prompt)
 	}
 }
+
+// TestGenerateLyricsStyle_UsesTemplate checks that a rendered Lyria template becomes the whole prompt:
+// direction first, the provider's extra instructions next, the customer's answers last, and no extra
+// English style line (the template carries the style through {{style}}).
+func TestGenerateLyricsStyle_UsesTemplate(t *testing.T) {
+	t.Parallel()
+	audio := base64.StdEncoding.EncodeToString([]byte("ID3song"))
+	textJSON, _ := json.Marshal(spikeText)
+	api := &fakeAPI{status: 200, reply: `{"candidates":[{"content":{"parts":[` +
+		`{"text":` + string(textJSON) + `},{"inlineData":{"mimeType":"audio/mpeg","data":"` + audio + `"}}]},"finishReason":"STOP"}]}`}
+	cfg := api.start(t)
+	cfg.Params = map[string]any{"extra_instructions": "Akhiri dengan outro piano."}
+
+	req := aiprovider.LyricsStyleRequest{SystemPrompt: "Lagu Pop Balada yang dinyanyikan penuh. Arah musik: pop ballad, 76 BPM.",
+		UserPrompt: "Detail lagu dari pelanggan:\nUntuk: Ibu", Language: "id", StylePrompt: "pop ballad"}
+	if _, err := lyria.NewMusicAdapter(http.DefaultClient).GenerateLyricsStyle(context.Background(), req, cfg); err != nil {
+		t.Fatal(err)
+	}
+	prompt := api.body["contents"].([]any)[0].(map[string]any)["parts"].([]any)[0].(map[string]any)["text"].(string)
+	want := "Lagu Pop Balada yang dinyanyikan penuh. Arah musik: pop ballad, 76 BPM.\n\nAkhiri dengan outro piano.\n\nDetail lagu dari pelanggan:\nUntuk: Ibu"
+	if prompt != want {
+		t.Fatalf("prompt = %q, want %q", prompt, want)
+	}
+}

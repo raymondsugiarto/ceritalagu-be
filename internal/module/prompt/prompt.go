@@ -7,17 +7,20 @@ import (
 	"time"
 
 	"github.com/yourorg/music-api/internal/i18n"
+	"github.com/yourorg/music-api/internal/module/aiprovider"
 	"github.com/yourorg/music-api/internal/module/questionnaire"
 )
 
 // Template is the domain entity (table prompt_template).
 type Template struct {
-	ID               string
-	Name             string
-	Version          int
-	SystemPrompt     string
-	UserPrompt       string
-	Note             string
+	ID           string
+	Name         string
+	Version      int
+	SystemPrompt string
+	UserPrompt   string
+	Note         string
+	// AdapterType is the lyrics & style AI this version is written for ("" = general, see Scopes).
+	AdapterType      string
 	IsActive         bool
 	CreatedByAdminID string
 	CreatedAt        time.Time
@@ -71,7 +74,7 @@ func label(code, other, name string) string {
 // Placeholders lists every {{name}} a template may use, for the admin editor.
 var Placeholders = []string{
 	"recipient_type", "recipient_hint", "name", "nickname", "occasion", "occasion_hint",
-	"genre", "genre_hint", "voice", "special", "memory", "message", "language", "mood", "mood_hint",
+	"genre", "genre_hint", "voice", "special", "memory", "message", "language", "mood", "mood_hint", "style",
 }
 
 // Render fills {{placeholders}} in both prompts. Unknown placeholders are left as they are,
@@ -100,15 +103,16 @@ func Render(t Template, a questionnaire.Answers, h Hints) (system, user string) 
 		"{{occasion_hint}}", h.Occasion,
 		"{{genre}}", label(a.Genre, "", h.GenreName),
 		"{{genre_hint}}", h.Genre,
-		"{{voice}}", voiceText(a.Voice),
+		"{{voice}}", voiceFor(t.AdapterType, a.Voice),
 		"{{special}}", a.Special,
 		"{{memory}}", a.Memory,
 		"{{message}}", a.Message,
 		"{{language}}", languageText(a.Language),
 		"{{mood_hint}}", moodHint,
 		"{{mood}}", mood,
+		"{{style}}", SongStyle(a, h),
 	)
-	return r.Replace(t.SystemPrompt) + SafetyRules, r.Replace(t.UserPrompt)
+	return r.Replace(t.SystemPrompt) + safetyRulesFor(t.AdapterType), r.Replace(t.UserPrompt)
 }
 
 // SafetyRules is appended to every system prompt, including admin-edited templates, so the model
@@ -133,6 +137,21 @@ func voiceText(v questionnaire.Voice) string {
 		return "female"
 	default:
 		return "choose male or female, whichever suits the song best"
+	}
+}
+
+// voiceFor is {{voice}} for a scope: Indonesian for Lyria, whose prompt is in the song language.
+func voiceFor(adapterType string, v questionnaire.Voice) string {
+	if adapterType != string(aiprovider.AdapterLyriaSong) {
+		return voiceText(v)
+	}
+	switch v {
+	case questionnaire.VoiceMale:
+		return "pria"
+	case questionnaire.VoiceFemale:
+		return "wanita"
+	default:
+		return "pria atau wanita, mana yang paling cocok dengan lagunya"
 	}
 }
 

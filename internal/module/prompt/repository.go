@@ -19,6 +19,7 @@ type model struct {
 	SystemPrompt     string         `gorm:"column:system_prompt"`
 	UserPrompt       string         `gorm:"column:user_prompt"`
 	Note             string         `gorm:"column:note"`
+	AdapterType      string         `gorm:"column:adapter_type"`
 	IsActive         bool           `gorm:"column:is_active"`
 	CreatedByAdminID string         `gorm:"column:created_by_admin_id"`
 	CreatedAt        time.Time      `gorm:"column:created_at"`
@@ -43,17 +44,36 @@ type GormRepository struct {
 // NewGormRepository wraps db.
 func NewGormRepository(db *gorm.DB) *GormRepository { return &GormRepository{db: db} }
 
-// Active returns the active template, or Default when none is active.
-func (r *GormRepository) Active(ctx context.Context) (Template, error) {
+// Active returns the template the given lyrics & style adapter uses (see Resolve): its own active
+// version, else for Lyria its built-in default, else the active general version, else Default.
+func (r *GormRepository) Active(ctx context.Context, adapterType string) (Template, error) {
+	general, err := r.activeIn(ctx, GeneralScope)
+	if err != nil {
+		return Template{}, err
+	}
+	var own *Template
+	if adapterType != GeneralScope {
+		if own, err = r.activeIn(ctx, adapterType); err != nil {
+			return Template{}, err
+		}
+	}
+	return Resolve(adapterType, own, general), nil
+}
+
+// activeIn returns the active version of one scope, or nil when it has none. NULL adapter_type
+// (rows saved before the split) belongs to the general scope.
+func (r *GormRepository) activeIn(ctx context.Context, scope string) (*Template, error) {
 	var m model
-	err := r.db.WithContext(ctx).Where("is_active = ?", true).Order("version DESC").First(&m).Error
+	err := r.db.WithContext(ctx).Where("is_active = ? AND COALESCE(adapter_type, '') = ?", true, scope).
+		Order("version DESC").First(&m).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return Default, nil
+		return nil, nil
 	}
 	if err != nil {
-		return Template{}, fmt.Errorf("select active prompt_template: %w", err)
+		return nil, fmt.Errorf("select active prompt_template (%q): %w", scope, err)
 	}
-	return m.toTemplate(), nil
+	t := m.toTemplate()
+	return &t, nil
 }
 
 // Hints looks up the admin hints for the chosen recipient type, occasion, genre and mood.

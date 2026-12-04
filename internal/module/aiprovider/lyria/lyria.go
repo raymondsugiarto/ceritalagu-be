@@ -240,10 +240,28 @@ func BuildPrompt(req aiprovider.MusicRequest, extra string) string {
 	return b.String()
 }
 
-// lyricsSongPrompt asks Lyria to write the lyrics and sing them. The JSON contract of the lyrics
-// template does not apply here (Lyria returns text and audio, not JSON), so the rules that matter
-// for the song are stated in this prompt; the customer's answers come from the rendered user prompt.
+// lyricsSongPrompt asks Lyria to write the lyrics and sing them. The prompt is the Lyria prompt
+// template (prompt scope lyria_song, rendered by the pipeline or the playground): its system part
+// carries the musical and vocal direction, including the style through {{style}}, and its user part
+// the customer's answers. Lyria has no system role, so the parts are joined into one text prompt with
+// the provider's extra instructions between them. Without a rendered system prompt (older callers)
+// it falls back to the built-in English prompt below.
 func lyricsSongPrompt(req aiprovider.LyricsStyleRequest, extra string) string {
+	if sys := strings.TrimSpace(req.SystemPrompt); sys != "" {
+		parts := []string{sys}
+		if e := strings.TrimSpace(extra); e != "" {
+			parts = append(parts, e)
+		}
+		if u := strings.TrimSpace(req.UserPrompt); u != "" {
+			parts = append(parts, u)
+		}
+		return strings.Join(parts, "\n\n")
+	}
+	return legacySongPrompt(req, extra)
+}
+
+// legacySongPrompt is the prompt used before Lyria had its own template.
+func legacySongPrompt(req aiprovider.LyricsStyleRequest, extra string) string {
 	lang := "Indonesian"
 	if req.Language == "en" {
 		lang = "English"

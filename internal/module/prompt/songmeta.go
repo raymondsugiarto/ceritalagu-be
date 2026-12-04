@@ -34,7 +34,9 @@ func SongTitle(a questionnaire.Answers) string {
 func SongStyle(a questionnaire.Answers, h Hints) string {
 	var parts []string
 	for _, s := range []string{h.Genre, h.Mood} {
-		if s = strings.TrimSpace(s); s != "" {
+		// Hints are written as sentences ("... soft and intimate."): drop the closing period so the
+		// parts join into one clean comma-separated list.
+		if s = strings.TrimRight(strings.TrimSpace(s), ". "); s != "" {
 			parts = append(parts, s)
 		}
 	}

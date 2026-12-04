@@ -16,7 +16,7 @@ var ErrNotFound = errors.New("prompt template not found")
 func (m model) toTemplate() Template {
 	return Template{
 		ID: m.ID, Name: m.Name, Version: m.Version, SystemPrompt: m.SystemPrompt, UserPrompt: m.UserPrompt,
-		Note: m.Note, IsActive: m.IsActive, CreatedByAdminID: m.CreatedByAdminID, CreatedAt: m.CreatedAt, UpdatedAt: m.UpdatedAt,
+		Note: m.Note, AdapterType: m.AdapterType, IsActive: m.IsActive, CreatedByAdminID: m.CreatedByAdminID, CreatedAt: m.CreatedAt, UpdatedAt: m.UpdatedAt,
 	}
 }
 
@@ -52,7 +52,7 @@ func (r *GormRepository) Create(ctx context.Context, t Template) (Template, erro
 	now := time.Now().UTC()
 	m := model{
 		ID: uuid.NewString(), Name: t.Name, SystemPrompt: t.SystemPrompt, UserPrompt: t.UserPrompt,
-		Note: t.Note, CreatedByAdminID: t.CreatedByAdminID, CreatedAt: now, UpdatedAt: now,
+		Note: t.Note, AdapterType: t.AdapterType, CreatedByAdminID: t.CreatedByAdminID, CreatedAt: now, UpdatedAt: now,
 	}
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// Serialize version numbering between concurrent saves.
@@ -75,20 +75,24 @@ func (r *GormRepository) Create(ctx context.Context, t Template) (Template, erro
 	return m.toTemplate(), nil
 }
 
-// Activate makes id the only active version, in one transaction.
+// Activate makes id the only active version of its scope (its adapter type), in one transaction.
+// Versions of other scopes keep their state.
 func (r *GormRepository) Activate(ctx context.Context, id string) error {
 	now := time.Now().UTC()
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&model{}).Where("is_active = ? AND id <> ?", true, id).
+		var m model
+		if err := tx.Where("id = ?", id).First(&m).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrNotFound
+			}
+			return fmt.Errorf("select prompt_template %s: %w", id, err)
+		}
+		if err := tx.Model(&model{}).Where("is_active = ? AND id <> ? AND COALESCE(adapter_type, '') = ?", true, id, m.AdapterType).
 			Updates(map[string]any{"is_active": false, "updated_at": now}).Error; err != nil {
 			return fmt.Errorf("deactivate other prompt_template: %w", err)
 		}
-		res := tx.Model(&model{}).Where("id = ?", id).Updates(map[string]any{"is_active": true, "updated_at": now})
-		if res.Error != nil {
-			return fmt.Errorf("activate prompt_template %s: %w", id, res.Error)
-		}
-		if res.RowsAffected == 0 {
-			return ErrNotFound
+		if err := tx.Model(&model{}).Where("id = ?", id).Updates(map[string]any{"is_active": true, "updated_at": now}).Error; err != nil {
+			return fmt.Errorf("activate prompt_template %s: %w", id, err)
 		}
 		return nil
 	})
@@ -98,12 +102,12 @@ func (r *GormRepository) Activate(ctx context.Context, id string) error {
 	return nil
 }
 
-// DeactivateAll turns every version off, so generation falls back to Default.
-func (r *GormRepository) DeactivateAll(ctx context.Context) error {
-	err := r.db.WithContext(ctx).Model(&model{}).Where("is_active = ?", true).
+// DeactivateScope turns every version of one scope off, so its adapters fall back (see Resolve).
+func (r *GormRepository) DeactivateScope(ctx context.Context, adapterType string) error {
+	err := r.db.WithContext(ctx).Model(&model{}).Where("is_active = ? AND COALESCE(adapter_type, '') = ?", true, adapterType).
 		Updates(map[string]any{"is_active": false, "updated_at": time.Now().UTC()}).Error
 	if err != nil {
-		return fmt.Errorf("deactivate prompt_template: %w", err)
+		return fmt.Errorf("deactivate prompt_template (%q): %w", adapterType, err)
 	}
 	return nil
 }

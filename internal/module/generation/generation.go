@@ -32,7 +32,8 @@ type Questionnaires interface {
 
 // Prompts returns the active template (prompt.Default when none is active) and master-data hints.
 type Prompts interface {
-	Active(ctx context.Context) (prompt.Template, error)
+	// Active returns the template the given lyrics & style adapter type uses (prompt.Resolve).
+	Active(ctx context.Context, adapterType string) (prompt.Template, error)
 	Hints(ctx context.Context, a questionnaire.Answers) (prompt.Hints, error)
 }
 

@@ -24,8 +24,8 @@ func NewHandler(svc *Service, auth fiber.Handler, actor func(c fiber.Ctx) string
 //
 //	GET    /api/v1/admin/prompts                  versions (newest first), built-in default, placeholders
 //	POST   /api/v1/admin/prompts                  save an edit as a new version (optionally activate)
-//	POST   /api/v1/admin/prompts/:id/activate     make a version active (also rollback)
-//	POST   /api/v1/admin/prompts/use-default      deactivate all; jobs use the built-in default
+//	POST   /api/v1/admin/prompts/:id/activate     make a version the active one of its scope (also rollback)
+//	POST   /api/v1/admin/prompts/use-default      ?adapter_type= deactivate one scope; its jobs fall back (general / built-in default)
 //	DELETE /api/v1/admin/prompts/:id              archive an inactive version
 //	POST   /api/v1/admin/prompts/preview          render a draft with sample answers (no AI call)
 //	POST   /api/v1/admin/prompts/playground       render + run once on the active lyrics provider
@@ -75,7 +75,7 @@ func (h *Handler) activate(c fiber.Ctx) error {
 }
 
 func (h *Handler) useDefault(c fiber.Ctx) error {
-	if err := h.svc.UseDefault(c.Context(), h.actor(c)); err != nil {
+	if err := h.svc.UseDefault(c.Context(), h.actor(c), c.Query("adapter_type")); err != nil {
 		return err
 	}
 	return response.Message(c, "default prompt in use")

@@ -166,14 +166,6 @@ func (p *Pipeline) run(ctx context.Context, job *song.Job) (song.Song, *song.Alt
 
 func (p *Pipeline) lyricsStyle(ctx context.Context, job *song.Job, a questionnaire.Answers) (aiprovider.LyricsStyleResult, error) {
 	t0 := p.now()
-	tpl, err := p.prompts.Active(ctx)
-	if err != nil {
-		return aiprovider.LyricsStyleResult{}, fmt.Errorf("load prompt template: %w", err)
-	}
-	hints, err := p.prompts.Hints(ctx, a)
-	if err != nil {
-		return aiprovider.LyricsStyleResult{}, fmt.Errorf("load prompt hints: %w", err)
-	}
 	prov, err := p.provs.Active(ctx, aiprovider.CategoryLyricsStyle)
 	if err != nil {
 		return aiprovider.LyricsStyleResult{}, noProvider(aiprovider.CategoryLyricsStyle, err)
@@ -181,6 +173,15 @@ func (p *Pipeline) lyricsStyle(ctx context.Context, job *song.Job, a questionnai
 	adapter, err := p.registry.LyricsStyle(prov.AdapterType)
 	if err != nil {
 		return aiprovider.LyricsStyleResult{}, noProvider(aiprovider.CategoryLyricsStyle, err)
+	}
+	// Each AI has its own prompt (Lyria sings from plain text, text models return JSON).
+	tpl, err := p.prompts.Active(ctx, string(prov.AdapterType))
+	if err != nil {
+		return aiprovider.LyricsStyleResult{}, fmt.Errorf("load prompt template: %w", err)
+	}
+	hints, err := p.prompts.Hints(ctx, a)
+	if err != nil {
+		return aiprovider.LyricsStyleResult{}, fmt.Errorf("load prompt hints: %w", err)
 	}
 	job.PromptTemplateID, job.LyricsProviderSnapshot = tpl.ID, prov.Snapshot()
 

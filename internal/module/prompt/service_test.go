@@ -49,20 +49,25 @@ func (m *memStore) Create(_ context.Context, t Template) (Template, error) {
 }
 
 func (m *memStore) Activate(_ context.Context, id string) error {
-	if _, ok := m.rows[id]; !ok {
+	target, ok := m.rows[id]
+	if !ok {
 		return ErrNotFound
 	}
 	for k, t := range m.rows {
-		t.IsActive = k == id
-		m.rows[k] = t
+		if t.AdapterType == target.AdapterType {
+			t.IsActive = k == id
+			m.rows[k] = t
+		}
 	}
 	return nil
 }
 
-func (m *memStore) DeactivateAll(context.Context) error {
+func (m *memStore) DeactivateScope(_ context.Context, adapterType string) error {
 	for k, t := range m.rows {
-		t.IsActive = false
-		m.rows[k] = t
+		if t.AdapterType == adapterType {
+			t.IsActive = false
+			m.rows[k] = t
+		}
 	}
 	return nil
 }
@@ -139,7 +144,7 @@ func TestCreateVersionsAndActivate(t *testing.T) {
 		t.Fatal("rollback did not switch the active version")
 	}
 
-	if err := svc.UseDefault(ctx, "admin1"); err != nil {
+	if err := svc.UseDefault(ctx, "admin1", GeneralScope); err != nil {
 		t.Fatal(err)
 	}
 	if list, _ = svc.List(ctx); !list.DefaultInUse || !list.Default.IsActive {
@@ -176,7 +181,7 @@ func TestArchiveActiveIsRefused(t *testing.T) {
 	if err := svc.Archive(context.Background(), "a", v.ID); err == nil {
 		t.Fatal("archiving the active version must fail")
 	}
-	_ = svc.UseDefault(context.Background(), "a")
+	_ = svc.UseDefault(context.Background(), "a", GeneralScope)
 	if err := svc.Archive(context.Background(), "a", v.ID); err != nil {
 		t.Fatal(err)
 	}

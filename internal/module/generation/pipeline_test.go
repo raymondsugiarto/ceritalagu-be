@@ -52,7 +52,9 @@ func (f fakeAnswers) Get(context.Context, string) (questionnaire.Questionnaire, 
 
 type fakePrompts struct{}
 
-func (fakePrompts) Active(context.Context) (prompt.Template, error) { return prompt.Default, nil }
+func (fakePrompts) Active(_ context.Context, adapterType string) (prompt.Template, error) {
+	return prompt.Resolve(adapterType, nil, nil), nil
+}
 func (fakePrompts) Hints(context.Context, questionnaire.Answers) (prompt.Hints, error) {
 	return prompt.Hints{}, nil
 }

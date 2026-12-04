@@ -15,7 +15,10 @@ type CreateVersionInput struct {
 	SystemPrompt string `json:"system_prompt" validate:"required,max=20000"`
 	UserPrompt   string `json:"user_prompt"   validate:"required,max=20000"`
 	Note         string `json:"note"          validate:"max=500"`
-	Activate     bool   `json:"activate"` // activate right after saving
+	// AdapterType is the scope the version is written for: "" (general) or a lyrics & style adapter
+	// type (minimax_text, gemini_text, lyria_song). See Scopes.
+	AdapterType string `json:"adapter_type" validate:"max=50"`
+	Activate    bool   `json:"activate"` // activate right after saving
 }
 
 // TemplateOutput is one version as the admin sees it. The built-in default has ID "" and version 0.
@@ -26,15 +29,31 @@ type TemplateOutput struct {
 	SystemPrompt string    `json:"system_prompt"`
 	UserPrompt   string    `json:"user_prompt"`
 	Note         string    `json:"note"`
+	AdapterType  string    `json:"adapter_type"`
 	IsActive     bool      `json:"is_active"`
 	CreatedBy    string    `json:"created_by_admin_id,omitempty"`
 	CreatedAt    time.Time `json:"created_at,omitzero"`
 }
 
-// ListOutput is GET /admin/prompts: saved versions (newest first), the built-in default that is used
-// while none is active, and the placeholders the editor offers.
+// ScopeOutput is one scope of GET /admin/prompts: the AI its versions are for, its built-in default
+// and what its adapters use while it has no active version.
+type ScopeOutput struct {
+	AdapterType string `json:"adapter_type"`
+	Label       string `json:"label"`
+	Help        string `json:"help"`
+	// Standalone: with no active version of its own the scope uses its built-in default, never the
+	// general version (Lyria). Otherwise it uses the general scope.
+	Standalone bool           `json:"standalone"`
+	Default    TemplateOutput `json:"default"`
+	// DefaultInUse is true while the scope has no active version of its own.
+	DefaultInUse bool `json:"default_in_use"`
+}
+
+// ListOutput is GET /admin/prompts: saved versions of every scope (newest first), the scopes, and the
+// placeholders the editor offers. Default and DefaultInUse describe the general scope.
 type ListOutput struct {
 	Versions     []TemplateOutput `json:"versions"`
+	Scopes       []ScopeOutput    `json:"scopes"`
 	Default      TemplateOutput   `json:"default"`
 	DefaultInUse bool             `json:"default_in_use"`
 	Placeholders []string         `json:"placeholders"`
@@ -83,6 +102,8 @@ type PlaygroundInput struct {
 	Answers      SampleAnswers `json:"answers"`
 	// LyricsProviderID picks the lyrics & style provider to try; empty uses the active one.
 	LyricsProviderID string `json:"lyrics_provider_id" validate:"max=36"`
+	// AdapterType is the scope of the draft; it picks the safety rules and wording Render adds.
+	AdapterType string `json:"adapter_type" validate:"max=50"`
 }
 
 // RenderOutput is the prompt exactly as the AI would receive it.
@@ -154,6 +175,6 @@ type MusicPlaygroundOutput struct {
 func toOutput(t Template) TemplateOutput {
 	return TemplateOutput{
 		ID: t.ID, Name: t.Name, Version: t.Version, SystemPrompt: t.SystemPrompt, UserPrompt: t.UserPrompt,
-		Note: t.Note, IsActive: t.IsActive, CreatedBy: t.CreatedByAdminID, CreatedAt: t.CreatedAt,
+		Note: t.Note, AdapterType: t.AdapterType, IsActive: t.IsActive, CreatedBy: t.CreatedByAdminID, CreatedAt: t.CreatedAt,
 	}
 }
