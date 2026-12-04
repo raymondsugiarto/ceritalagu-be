@@ -94,8 +94,10 @@ func (a *TextAdapter) TestConnection(ctx context.Context, cfg aiprovider.Config)
 	return err
 }
 
-// chat sends one request. When a reasoning model uses the whole budget on thinking
-// (finish_reason=length, empty content) it retries with a doubled budget up to the ceiling.
+// chat sends one request. When the reply is cut off by the token budget (finish_reason=length) it
+// retries with a doubled budget up to the ceiling. That covers a reasoning model that spent the whole
+// budget thinking (empty content) and one that stopped mid-answer (half a song, or broken JSON that
+// still parsed): a cut-off reply is never returned as if it were complete.
 func (a *TextAdapter) chat(ctx context.Context, cfg aiprovider.Config, in chatRequest) (string, error) {
 	for {
 		content, cutOff, err := a.chatOnce(ctx, cfg, in)
@@ -106,12 +108,17 @@ func (a *TextAdapter) chat(ctx context.Context, cfg aiprovider.Config, in chatRe
 			return content, nil
 		}
 		if in.MaxCompletionTokens >= maxCompletionTokenCeiling {
+			why := "with no content (model spent the budget on reasoning)"
+			if content != "" {
+				why = "mid-answer, so the lyrics are incomplete"
+			}
 			return "", &aiprovider.Error{Kind: aiprovider.KindInvalidRequest, Provider: providerName,
-				Message: fmt.Sprintf("reply cut off at max_completion_tokens=%d with no content (model spent the budget on reasoning)", in.MaxCompletionTokens)}
+				Message: fmt.Sprintf("reply cut off at max_completion_tokens=%d %s", in.MaxCompletionTokens, why)}
 		}
 		next := min(in.MaxCompletionTokens*2, maxCompletionTokenCeiling)
-		slog.WarnContext(ctx, "minimax chat cut off with empty content, retrying with larger budget",
-			"provider", providerName, "model", in.Model, "max_completion_tokens", in.MaxCompletionTokens, "retry_with", next)
+		slog.WarnContext(ctx, "minimax chat cut off, retrying with larger budget",
+			"provider", providerName, "model", in.Model, "max_completion_tokens", in.MaxCompletionTokens,
+			"content_chars", len(content), "retry_with", next)
 		in.MaxCompletionTokens = next
 	}
 }
@@ -143,8 +150,8 @@ func (a *TextAdapter) chatOnce(ctx context.Context, cfg aiprovider.Config, in ch
 	if len(out.Choices) == 0 {
 		return "", false, &aiprovider.Error{Kind: aiprovider.KindInvalidOutput, Provider: providerName, Message: "no choices in reply"}
 	}
-	if finish == "length" && content == "" {
-		return "", true, nil
+	if finish == "length" {
+		return content, true, nil
 	}
 	return content, false, nil
 }

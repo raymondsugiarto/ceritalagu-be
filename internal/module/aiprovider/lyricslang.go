@@ -15,6 +15,7 @@ var (
 	codeToken = regexp.MustCompile(`\p{L}[_]\p{L}|\p{L}\.\p{L}`)
 	wordRe    = regexp.MustCompile(`[\p{L}']+`)
 )
+
 // englishMarkers are common English words that are never Indonesian words, so finding them in
 // Indonesian lyrics means the model switched language mid-song ("thank you for everything").
 var englishMarkers = map[string]bool{
@@ -72,13 +73,13 @@ func checkScript(provider, text string) error {
 	var foreign []rune
 	seen := map[rune]bool{}
 	for _, r := range text {
-		if unicode.IsLetter(r) && !unicode.Is(unicode.Latin, r) && !seen[r] {
+		if (isCJKMark(r) || unicode.IsLetter(r) && !unicode.Is(unicode.Latin, r)) && !seen[r] {
 			seen[r] = true
 			foreign = append(foreign, r)
 		}
 	}
 	if len(foreign) > 0 {
-		return fail(fmt.Sprintf("text contains non-Latin characters %q (Latin script only)", string(foreign[:min(len(foreign), 10)])))
+		return fail(fmt.Sprintf("text contains non-Latin characters or CJK punctuation %q (Latin script only)", string(foreign[:min(len(foreign), 10)])))
 	}
 	if m := codeToken.FindString(text); m != "" {
 		return fail(fmt.Sprintf("text contains a code-like token near %q", m))
@@ -86,8 +87,23 @@ func checkScript(provider, text string) error {
 	return nil
 }
 
+// isCJKMark reports CJK punctuation and full-width forms ("，", "。", "！", "Ｍ", the ideographic
+// space). They are not letters, so the letter check alone lets them through, but they only appear
+// when the model slips into Chinese, Japanese or Korean.
+func isCJKMark(r rune) bool {
+	return (r >= 0x3000 && r <= 0x303F) || // CJK symbols and punctuation
+		(r >= 0xFE30 && r <= 0xFE4F) || // CJK compatibility forms
+		(r >= 0xFF00 && r <= 0xFFEF) // half-width and full-width forms
+}
+
 // CheckTitleLanguage verifies the title is Latin script and free of code-like tokens. The title is
 // shown next to the song everywhere, so it needs the same script check as the lyrics.
 func CheckTitleLanguage(provider, title string) error {
 	return checkScript(provider, title)
+}
+
+// CheckStylePromptLanguage verifies the style prompt is Latin script and free of code-like tokens.
+// The music model reads it as an instruction, so a stray Chinese word can make it sing in Chinese.
+func CheckStylePromptLanguage(provider, style string) error {
+	return checkScript(provider, style)
 }

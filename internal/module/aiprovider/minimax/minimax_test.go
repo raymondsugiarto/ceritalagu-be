@@ -96,6 +96,41 @@ func TestTextAdapterErrors(t *testing.T) {
 	}
 }
 
+// A reply cut off by the token budget is never returned as complete, even when it has content:
+// the adapter retries with a doubled budget and fails once the ceiling is reached.
+func TestTextAdapterCutOff(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name, content string
+	}{
+		{"cut off mid-answer", `{\"title\":\"Untuk Mama\",\"lyrics\":\"[Intro]\\nMama, suaramu lembut\"}`},
+		{"cut off while reasoning", ``},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var calls []float64
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]any
+				raw, _ := io.ReadAll(r.Body)
+				_ = json.Unmarshal(raw, &body)
+				calls = append(calls, body["max_completion_tokens"].(float64))
+				_, _ = io.WriteString(w, `{"choices":[{"finish_reason":"length","message":{"content":"`+tt.content+`"}}],"base_resp":{"status_code":0}}`)
+			}))
+			t.Cleanup(srv.Close)
+			cfg := aiprovider.Config{BaseURL: srv.URL, APIKey: "test-key", Params: map[string]any{"max_completion_tokens": float64(16384)}}
+
+			_, err := minimax.NewTextAdapter(http.DefaultClient).GenerateLyricsStyle(context.Background(), aiprovider.LyricsStyleRequest{}, cfg)
+			if err == nil {
+				t.Fatal("a cut-off reply must fail, got nil")
+			}
+			if len(calls) != 2 || calls[0] != 16384 || calls[1] != 32768 {
+				t.Fatalf("want a retry with a doubled budget, got budgets %v", calls)
+			}
+		})
+	}
+}
+
 func TestMusicAdapterGenerate(t *testing.T) {
 	t.Parallel()
 	audio := []byte("ID3fake-mp3-bytes")

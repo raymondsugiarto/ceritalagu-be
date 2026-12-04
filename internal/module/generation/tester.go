@@ -10,7 +10,7 @@ import (
 )
 
 // LyricsTester runs one lyrics & style (or music) call for the admin prompt playground, on the same
-// provider and with the same voice fix-up as the pipeline, but without retries or a job.
+// provider and with the same voice fix-up and output checks as the pipeline, but without retries or a job.
 type LyricsTester struct {
 	provs    Providers
 	registry *aiprovider.Registry
@@ -42,6 +42,11 @@ func (t *LyricsTester) TestLyrics(ctx context.Context, providerID string, req ai
 	}
 	res, err := adapter.GenerateLyricsStyle(ctx, req, prov.Config)
 	if err != nil {
+		return res, info, err
+	}
+	// Same gate as the pipeline, so a reply production would reject (and retry) shows up as a failure
+	// here, with the raw reply kept for the admin, instead of looking like a good result.
+	if err := checkLyricsOutput(string(prov.AdapterType), res, req.Language); err != nil {
 		return res, info, err
 	}
 	return applyVoice(res, voice), info, nil

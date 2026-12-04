@@ -20,6 +20,9 @@ func TestCheckLyricsLanguage(t *testing.T) {
 		{"english song with hangul", "[Verse]\nThank you 사랑해", "en", false},
 		{"accented latin ok", "[Verse]\nCafé di sudut kota", "id", true},
 		{"section tags ignored", "[Intro]\n[Verse]\nHari Ibu untuk mama", "id", true},
+		{"chinese punctuation", "[Verse]\nMama，aku sayang。", "id", false},
+		{"full-width latin", "[Verse]\nＭａｍａ sayang", "id", false},
+		{"ideographic space", "[Verse]\nMama　sayang", "id", false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

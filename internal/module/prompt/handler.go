@@ -109,7 +109,7 @@ func (h *Handler) playground(c fiber.Ctx) error {
 	if err := c.Bind().Body(&in); err != nil {
 		return err
 	}
-	out, err := h.svc.Playground(c.Context(), in)
+	out, err := h.svc.Playground(c.Context(), h.actor(c), in)
 	if err != nil {
 		return err
 	}

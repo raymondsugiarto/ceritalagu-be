@@ -191,7 +191,7 @@ func TestPlaygroundRendersAndRuns(t *testing.T) {
 	m.hints = Hints{GenreName: "Pop", Genre: "bright pop"}
 	ft.res = aiprovider.LyricsStyleResult{Title: "Untuk Nadia", Lyrics: "[Chorus] ...", StylePrompt: "pop", Raw: "{}"}
 
-	out, err := svc.Playground(context.Background(), PlaygroundInput{
+	out, err := svc.Playground(context.Background(), "admin-1", PlaygroundInput{
 		SystemPrompt: "Lang {{language}} {{oops}}", UserPrompt: "{{name}} likes {{genre}} ({{genre_hint}})",
 		Answers: SampleAnswers{RecipientName: "Nadia", Genre: "pop"},
 	})
@@ -214,7 +214,7 @@ func TestPlaygroundProviderErrorIsNotHTTPError(t *testing.T) {
 	svc, _, ft := newSvc()
 	ft.res = aiprovider.LyricsStyleResult{Raw: "not json"}
 	ft.err = &aiprovider.Error{Kind: aiprovider.KindInvalidOutput, Provider: "minimax", Message: "no JSON object in reply"}
-	out, err := svc.Playground(context.Background(), PlaygroundInput{SystemPrompt: "s", UserPrompt: "u"})
+	out, err := svc.Playground(context.Background(), "admin-1", PlaygroundInput{SystemPrompt: "s", UserPrompt: "u"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +223,7 @@ func TestPlaygroundProviderErrorIsNotHTTPError(t *testing.T) {
 	}
 
 	ft.err = fmt.Errorf("%w: none", ErrNoProvider)
-	out, _ = svc.Playground(context.Background(), PlaygroundInput{SystemPrompt: "s", UserPrompt: "u"})
+	out, _ = svc.Playground(context.Background(), "admin-1", PlaygroundInput{SystemPrompt: "s", UserPrompt: "u"})
 	if out.ErrorKind != "no_active_provider" {
 		t.Fatalf("output: %+v", out)
 	}
@@ -299,6 +299,42 @@ func TestPlaygroundMusicSaveFailureStillReturnsAudio(t *testing.T) {
 	svc.WithPlaygroundSaver(&fakeSaver{err: errors.New("bucket down")})
 	ft.music = aiprovider.MusicResult{Audio: []byte("ID3abc")}
 	out, err := svc.PlaygroundMusic(context.Background(), "admin-1", MusicPlaygroundInput{Lyrics: "la"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !out.OK || out.AudioBase64 == "" || out.SavedSongID != "" || out.SaveError == "" {
+		t.Fatalf("unexpected output %+v", out)
+	}
+}
+
+func TestPlaygroundLyriaSavesSong(t *testing.T) {
+	t.Parallel()
+	svc, _, ft := newSvc()
+	saver := &fakeSaver{}
+	svc.WithPlaygroundSaver(saver)
+	ft.res = aiprovider.LyricsStyleResult{Title: "Untuk Nadia", Lyrics: "[Chorus] la", StylePrompt: "pop", Raw: "{}",
+		Music: &aiprovider.MusicResult{Audio: []byte("ID3lyria"), Format: "mp3", DurationSec: 60}}
+
+	out, err := svc.Playground(context.Background(), "admin-1", PlaygroundInput{SystemPrompt: "s", UserPrompt: "u"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !out.OK || out.AudioBase64 == "" || out.SavedSongID != "pg-1" || out.SaveError != "" {
+		t.Fatalf("unexpected output %+v", out)
+	}
+	if saver.adminID != "admin-1" || saver.got.Title != SongTitle(SampleAnswers{}.toAnswers()) || saver.got.Lyrics != "[Chorus] la" || string(saver.got.Audio) != "ID3lyria" {
+		t.Fatalf("saver got %+v (%s)", saver.got, saver.adminID)
+	}
+}
+
+func TestPlaygroundLyriaSaveFailureStillReturnsAudio(t *testing.T) {
+	t.Parallel()
+	svc, _, ft := newSvc()
+	svc.WithPlaygroundSaver(&fakeSaver{err: errors.New("bucket down")})
+	ft.res = aiprovider.LyricsStyleResult{Title: "t", Lyrics: "la", Raw: "{}",
+		Music: &aiprovider.MusicResult{Audio: []byte("ID3lyria")}}
+
+	out, err := svc.Playground(context.Background(), "admin-1", PlaygroundInput{SystemPrompt: "s", UserPrompt: "u"})
 	if err != nil {
 		t.Fatal(err)
 	}

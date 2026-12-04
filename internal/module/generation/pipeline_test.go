@@ -75,6 +75,24 @@ func (f fakeProviders) Active(_ context.Context, c aiprovider.Category) (Resolve
 	return ResolvedProvider{ID: "p-" + string(c), AdapterType: t, Config: aiprovider.Config{APIKey: "secret", MaxRetries: 2}}, nil
 }
 
+// fakeSong is a whole song: verses and choruses, with at least the 12 sung lines the pipeline requires.
+const fakeSong = `[Verse]
+Pagi ini aku bangun lebih awal
+Teh hangat di meja, senyummu tenang
+Kau selalu tahu cara menjagaku
+Dari dulu sampai sekarang
+[Chorus]
+Nadia, cahayaku di setiap hari
+Lagu ini untukmu selalu
+[Verse 2]
+Lewat jalan yang panjang kita pernah jalan
+Tertawa sampai lupa waktu
+Ada hal kecil yang tak pernah hilang
+Dan itu yang kubawa ke mana pun
+[Chorus]
+Nadia, cahayaku di setiap hari
+Lagu ini untukmu selalu`
+
 type fakeLyrics struct {
 	errs  []error // returned in order before succeeding
 	calls int
@@ -87,7 +105,7 @@ func (f *fakeLyrics) GenerateLyricsStyle(_ context.Context, req aiprovider.Lyric
 	if f.calls <= len(f.errs) {
 		return aiprovider.LyricsStyleResult{}, f.errs[f.calls-1]
 	}
-	return aiprovider.LyricsStyleResult{Title: "Untuk Nadia", Lyrics: "[Verse]\na b c d\n[Chorus]\nNadia e f g\n[Verse 2]\nh i j k\n[Chorus]\nNadia l m n", StylePrompt: "pop ballad, piano", VocalGender: "male", Language: "id"}, nil
+	return aiprovider.LyricsStyleResult{Title: "Untuk Nadia", Lyrics: fakeSong, StylePrompt: "pop ballad, piano", VocalGender: "male", Language: "id"}, nil
 }
 func (f *fakeLyrics) TestConnection(context.Context, aiprovider.Config) error { return nil }
 
@@ -188,7 +206,8 @@ func TestRunHappyPathGuest(t *testing.T) {
 	if string(h.store.files[s.FullAudioKey]) != "FULL" || !strings.HasPrefix(string(h.store.files[s.PreviewAudioKey]), "PREVIEW") {
 		t.Fatalf("stored files: %v", h.store.files)
 	}
-	if s.ExpiresAt == nil || s.PreviewDurationSec != 77 || s.DurationSec != 150 {
+	// 31 of 66 sung words are through the first chorus: 150 × 31/66 + 1.5s tail ≈ 72s.
+	if s.ExpiresAt == nil || s.PreviewDurationSec != 72 || s.DurationSec != 150 {
 		t.Fatalf("guest song: expires=%v preview=%d duration=%d", s.ExpiresAt, s.PreviewDurationSec, s.DurationSec)
 	}
 	// Customer chose female: overrides the AI's "male" and lands in the style prompt.

@@ -186,7 +186,7 @@ func (s *Service) Preview(ctx context.Context, in PlaygroundInput) (RenderOutput
 }
 
 // Playground renders a draft and runs it once on the active lyrics & style provider.
-func (s *Service) Playground(ctx context.Context, in PlaygroundInput) (PlaygroundOutput, error) {
+func (s *Service) Playground(ctx context.Context, adminID string, in PlaygroundInput) (PlaygroundOutput, error) {
 	rendered, err := s.Preview(ctx, in)
 	if err != nil {
 		return PlaygroundOutput{}, err
@@ -222,6 +222,7 @@ func (s *Service) Playground(ctx context.Context, in PlaygroundInput) (Playgroun
 		res.Title, res.StylePrompt, res.Language = SongTitle(a), style, lang
 		out.AudioBase64 = base64.StdEncoding.EncodeToString(res.Music.Audio)
 		out.Format = res.Music.Format
+		out.SavedSongID, out.SaveError = s.keepSong(ctx, adminID, res.Title, res.Lyrics, res.StylePrompt, *res.Music, info)
 	}
 	out.OK, out.Raw = true, res.Raw
 	out.Result = &LyricsOutput{Title: res.Title, Lyrics: res.Lyrics, StylePrompt: res.StylePrompt,
@@ -247,19 +248,30 @@ func (s *Service) PlaygroundMusic(ctx context.Context, adminID string, in MusicP
 	}
 	out.OK, out.Format, out.AudioDurationSec, out.SizeBytes = true, format, res.DurationSec, len(res.Audio)
 	out.AudioBase64 = base64.StdEncoding.EncodeToString(res.Audio)
-	if s.saver != nil {
-		id, err := s.saver.Save(ctx, adminID, playground.SaveInput{
-			Title: in.Title, Lyrics: in.Lyrics, StylePrompt: in.StylePrompt, Audio: res.Audio, Format: format,
-			DurationSec: res.DurationSec, Provider: info.Provider, Model: info.Model,
-		})
-		if err != nil {
-			// The admin still hears the song; they are told it was not kept.
-			slog.ErrorContext(ctx, "save playground song failed", "error", err)
-			out.SaveError = "Lagu berhasil dibuat tetapi gagal disimpan ke storage: " + err.Error()
-		}
-		out.SavedSongID = id
-	}
+	out.SavedSongID, out.SaveError = s.keepSong(ctx, adminID, in.Title, in.Lyrics, in.StylePrompt, res, info)
 	return out, nil
+}
+
+// keepSong stores a generated song as a playground song when a saver is wired. It returns the new id
+// and, when saving failed, a message for the admin; the song itself is still returned to the admin.
+func (s *Service) keepSong(ctx context.Context, adminID, title, lyrics, style string,
+	res aiprovider.MusicResult, info TesterInfo) (id, saveErr string) {
+	if s.saver == nil {
+		return "", ""
+	}
+	format := res.Format
+	if format == "" {
+		format = "mp3"
+	}
+	id, err := s.saver.Save(ctx, adminID, playground.SaveInput{
+		Title: title, Lyrics: lyrics, StylePrompt: style, Audio: res.Audio, Format: format,
+		DurationSec: res.DurationSec, Provider: info.Provider, Model: info.Model,
+	})
+	if err != nil {
+		slog.ErrorContext(ctx, "save playground song failed", "error", err)
+		return "", "Lagu berhasil dibuat tetapi gagal disimpan ke storage: " + err.Error()
+	}
+	return id, ""
 }
 
 // UnknownPlaceholders returns the {{names}} in text that Render does not fill, in order, once each.

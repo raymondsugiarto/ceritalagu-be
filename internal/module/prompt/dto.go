@@ -118,6 +118,10 @@ type PlaygroundOutput struct {
 	// right away, and the music step is not needed.
 	AudioBase64 string `json:"audio_base64,omitempty"`
 	Format      string `json:"format,omitempty"`
+	// SavedSongID is the playground song the song was kept as (for the landing page); SaveError is set
+	// when the song played but could not be stored.
+	SavedSongID string `json:"saved_song_id,omitempty"`
+	SaveError   string `json:"save_error,omitempty"`
 }
 
 // MusicPlaygroundInput is step 2 of the playground. Limits match the MiniMax music API.
