@@ -112,6 +112,10 @@ type PlaygroundOutput struct {
 	Provider   string        `json:"provider,omitempty"`
 	Model      string        `json:"model,omitempty"`
 	DurationMS int64         `json:"duration_ms"`
+	// AudioBase64 is set when the lyrics provider also rendered the song (Lyria): the song is played
+	// right away, and the music step is not needed.
+	AudioBase64 string `json:"audio_base64,omitempty"`
+	Format      string `json:"format,omitempty"`
 }
 
 // MusicPlaygroundInput is step 2 of the playground. Limits match the MiniMax music API.

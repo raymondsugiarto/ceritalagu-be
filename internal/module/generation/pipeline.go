@@ -186,7 +186,7 @@ func (p *Pipeline) lyricsStyle(ctx context.Context, job *song.Job, a questionnai
 	job.PromptTemplateID, job.LyricsProviderSnapshot = tpl.ID, prov.Snapshot()
 
 	system, user := prompt.Render(tpl, a, hints)
-	title, style := songTitle(a), songStyle(a, hints)
+	title, style := prompt.SongTitle(a), prompt.SongStyle(a, hints)
 	req := aiprovider.LyricsStyleRequest{SystemPrompt: system, UserPrompt: user, Language: lyricsLang(a.Language), StylePrompt: style}
 	var res aiprovider.LyricsStyleResult
 	err = p.retry(ctx, prov.Config.MaxRetries, "lyrics_style", func() error {
@@ -383,50 +383,6 @@ func lyricsLang(l questionnaire.Language) string {
 		return "en"
 	}
 	return "id"
-}
-
-// songTitle is the title for a song rendered without the title in the AI reply (Lyria writes no
-// title): "Untuk <nama>", using the nickname when there is one.
-func songTitle(a questionnaire.Answers) string {
-	name := strings.TrimSpace(a.RecipientNickname)
-	if name == "" {
-		name = strings.TrimSpace(a.RecipientName)
-	}
-	if name == "" {
-		if a.Language == questionnaire.LanguageEN {
-			return "A Special Song"
-		}
-		return "Lagu Spesial"
-	}
-	title := "Untuk " + name
-	if a.Language == questionnaire.LanguageEN {
-		title = "For " + name
-	}
-	if r := []rune(title); len(r) > 255 {
-		title = string(r[:255])
-	}
-	return title
-}
-
-// songStyle builds the style prompt from the answers: the genre and mood hints from master data
-// plus the customer's vocal choice. Used when the AI reply has no style (Lyria).
-func songStyle(a questionnaire.Answers, h prompt.Hints) string {
-	var parts []string
-	for _, s := range []string{h.Genre, h.Mood} {
-		if s = strings.TrimSpace(s); s != "" {
-			parts = append(parts, s)
-		}
-	}
-	switch a.Voice {
-	case questionnaire.VoiceMale:
-		parts = append(parts, "male vocal")
-	case questionnaire.VoiceFemale:
-		parts = append(parts, "female vocal")
-	}
-	if len(parts) == 0 {
-		return "warm pop ballad, heartfelt"
-	}
-	return strings.Join(parts, ", ")
 }
 
 // applyVoice enforces the customer's voice choice; "surprise" keeps the AI's pick.

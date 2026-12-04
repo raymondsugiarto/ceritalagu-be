@@ -191,10 +191,20 @@ func (s *Service) Playground(ctx context.Context, in PlaygroundInput) (Playgroun
 		return PlaygroundOutput{}, err
 	}
 	out := PlaygroundOutput{Rendered: rendered}
+	a := in.Answers.toAnswers()
+	hints, err := s.store.Hints(ctx, a)
+	if err != nil {
+		return PlaygroundOutput{}, err
+	}
+	lang := "id"
+	if a.Language == questionnaire.LanguageEN {
+		lang = "en"
+	}
+	style := SongStyle(a, hints)
 	t0 := s.now()
 	res, info, err := s.tester.TestLyrics(ctx,
-		aiprovider.LyricsStyleRequest{SystemPrompt: rendered.SystemPrompt, UserPrompt: rendered.UserPrompt},
-		in.Answers.toAnswers().Voice)
+		aiprovider.LyricsStyleRequest{SystemPrompt: rendered.SystemPrompt, UserPrompt: rendered.UserPrompt, Language: lang, StylePrompt: style},
+		a.Voice)
 	out.DurationMS = s.now().Sub(t0).Milliseconds()
 	out.Provider, out.Model = info.Provider, info.Model
 	if err != nil {
@@ -204,6 +214,13 @@ func (s *Service) Playground(ctx context.Context, in PlaygroundInput) (Playgroun
 			out.Raw = res.Raw
 		}
 		return out, nil
+	}
+	if res.Music != nil {
+		// Lyria wrote the lyrics and the song in one call (same as the pipeline): the title and style
+		// come from the answers, and the audio is shown right away instead of a second music step.
+		res.Title, res.StylePrompt, res.Language = SongTitle(a), style, lang
+		out.AudioBase64 = base64.StdEncoding.EncodeToString(res.Music.Audio)
+		out.Format = res.Music.Format
 	}
 	out.OK, out.Raw = true, res.Raw
 	out.Result = &LyricsOutput{Title: res.Title, Lyrics: res.Lyrics, StylePrompt: res.StylePrompt,
