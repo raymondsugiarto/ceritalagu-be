@@ -9,7 +9,7 @@ import (
 	"github.com/yourorg/music-api/internal/module/questionnaire"
 )
 
-// LyricsTester runs one lyrics & style (or music) call for the admin prompt playground, on the same active
+// LyricsTester runs one lyrics & style (or music) call for the admin prompt playground, on the same
 // provider and with the same voice fix-up as the pipeline, but without retries or a job.
 type LyricsTester struct {
 	provs    Providers
@@ -21,9 +21,17 @@ func NewLyricsTester(provs Providers, registry *aiprovider.Registry) *LyricsTest
 	return &LyricsTester{provs: provs, registry: registry}
 }
 
+// pick returns the provider the admin chose by id (active or not), or the active one when id is empty.
+func (t *LyricsTester) pick(ctx context.Context, c aiprovider.Category, id string) (ResolvedProvider, error) {
+	if id == "" {
+		return t.provs.Active(ctx, c)
+	}
+	return t.provs.ByID(ctx, c, id)
+}
+
 // TestLyrics implements prompt.LyricsTester.
-func (t *LyricsTester) TestLyrics(ctx context.Context, req aiprovider.LyricsStyleRequest, voice questionnaire.Voice) (aiprovider.LyricsStyleResult, prompt.TesterInfo, error) {
-	prov, err := t.provs.Active(ctx, aiprovider.CategoryLyricsStyle)
+func (t *LyricsTester) TestLyrics(ctx context.Context, providerID string, req aiprovider.LyricsStyleRequest, voice questionnaire.Voice) (aiprovider.LyricsStyleResult, prompt.TesterInfo, error) {
+	prov, err := t.pick(ctx, aiprovider.CategoryLyricsStyle, providerID)
 	if err != nil {
 		return aiprovider.LyricsStyleResult{}, prompt.TesterInfo{}, fmt.Errorf("%w: %w", prompt.ErrNoProvider, err)
 	}
@@ -39,9 +47,9 @@ func (t *LyricsTester) TestLyrics(ctx context.Context, req aiprovider.LyricsStyl
 	return applyVoice(res, voice), info, nil
 }
 
-// TestMusic implements prompt.LyricsTester: one music call on the active provider, no retries, no storage.
-func (t *LyricsTester) TestMusic(ctx context.Context, req aiprovider.MusicRequest) (aiprovider.MusicResult, prompt.TesterInfo, error) {
-	prov, err := t.provs.Active(ctx, aiprovider.CategoryMusic)
+// TestMusic implements prompt.LyricsTester: one music call, no retries, no storage.
+func (t *LyricsTester) TestMusic(ctx context.Context, providerID string, req aiprovider.MusicRequest) (aiprovider.MusicResult, prompt.TesterInfo, error) {
+	prov, err := t.pick(ctx, aiprovider.CategoryMusic, providerID)
 	if err != nil {
 		return aiprovider.MusicResult{}, prompt.TesterInfo{}, fmt.Errorf("%w: %w", prompt.ErrNoMusicProvider, err)
 	}

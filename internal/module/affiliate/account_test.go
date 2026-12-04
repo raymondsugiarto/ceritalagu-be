@@ -148,7 +148,7 @@ func TestSignUp_CodeTaken(t *testing.T) {
 
 func TestSignUp_Closed(t *testing.T) {
 	r := newRig(t)
-	if _, err := r.svc.SaveSettings(context.Background(), "admin1", SettingsInput{DefaultCommissionPercent: 10, DefaultDiscountAmount: 10000, Enabled: boolPtr(false)}); err != nil {
+	if _, err := r.svc.SaveSettings(context.Background(), "admin1", SettingsInput{DefaultCommissionPercent: 10, DefaultDiscountPercent: 10, Enabled: boolPtr(false)}); err != nil {
 		t.Fatal(err)
 	}
 	_, err := r.svc.SignUp(context.Background(), signUpInput("rina", "RINA"))

@@ -49,7 +49,7 @@ func (h *Handler) program(c fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	return response.OK(c, ProgramOutput{Enabled: st.Enabled, DefaultDiscountAmount: st.DefaultDiscountAmount,
+	return response.OK(c, ProgramOutput{Enabled: st.Enabled, DefaultDiscountPercent: st.DefaultDiscountPercent,
 		DefaultCommissionPercent: st.DefaultCommissionPercent})
 }
 

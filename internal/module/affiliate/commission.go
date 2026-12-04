@@ -147,15 +147,15 @@ func (s *Service) Me(ctx context.Context, a Affiliate) (MeOutput, error) {
 	if err != nil {
 		return MeOutput{}, err
 	}
-	code, discount := a.RequestedCode, int64(0)
+	code, discount := a.RequestedCode, 0
 	if a.VoucherID != "" {
 		if v, err := s.vouchers.GetVoucher(ctx, a.VoucherID); err == nil {
-			code, discount = v.Code, v.DiscountAmount
+			code, discount = v.Code, v.DiscountPercent
 		}
 	}
 	out := s.toMe(a, code)
 	percent := a.Percent(st)
-	out.DiscountAmount, out.CommissionPercent = discount, &percent
+	out.DiscountPercent, out.CommissionPercent = discount, &percent
 	totals, err := s.repo.CommissionTotals(ctx, a.ID)
 	if err != nil {
 		return MeOutput{}, apperror.Internal(err)

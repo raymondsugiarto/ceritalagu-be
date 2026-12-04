@@ -49,20 +49,21 @@ const (
 
 // VoucherOutput is a voucher as the admin sees it.
 type VoucherOutput struct {
-	ID             string        `json:"id"`
-	Code           string        `json:"code"`
-	Type           VoucherType   `json:"type"`
-	AffiliateID    string        `json:"affiliate_id,omitempty"`
-	DiscountAmount int64         `json:"discount_amount"`
-	Quota          int           `json:"quota"`
-	Used           int64         `json:"used"`
-	Remaining      int64         `json:"remaining"`
-	ExpiresAt      time.Time     `json:"expires_at"`
-	IsActive       bool          `json:"is_active"`
-	IsPublic       bool          `json:"is_public"`
-	Status         VoucherStatus `json:"status"`
-	CreatedAt      time.Time     `json:"created_at"`
-	UpdatedAt      time.Time     `json:"updated_at"`
+	ID              string        `json:"id"`
+	Code            string        `json:"code"`
+	Type            VoucherType   `json:"type"`
+	AffiliateID     string        `json:"affiliate_id,omitempty"`
+	DiscountAmount  int64         `json:"discount_amount"`
+	DiscountPercent int           `json:"discount_percent,omitempty"`
+	Quota           int           `json:"quota"`
+	Used            int64         `json:"used"`
+	Remaining       int64         `json:"remaining"`
+	ExpiresAt       time.Time     `json:"expires_at"`
+	IsActive        bool          `json:"is_active"`
+	IsPublic        bool          `json:"is_public"`
+	Status          VoucherStatus `json:"status"`
+	CreatedAt       time.Time     `json:"created_at"`
+	UpdatedAt       time.Time     `json:"updated_at"`
 }
 
 // PublicVoucherOutput is the promoted voucher a customer may use right now, with the discount it
@@ -96,7 +97,7 @@ func toVoucherOutput(v Voucher, now time.Time) VoucherOutput {
 		remaining = -1 // unlimited marker
 	}
 	return VoucherOutput{ID: v.ID, Code: v.Code, Type: v.Type, AffiliateID: v.AffiliateID,
-		DiscountAmount: v.DiscountAmount, Quota: v.Quota, Used: v.Used,
+		DiscountAmount: v.DiscountAmount, DiscountPercent: v.DiscountPercent, Quota: v.Quota, Used: v.Used,
 		Remaining: remaining, ExpiresAt: v.ExpiresAt, IsActive: v.IsActive,
 		IsPublic: v.IsPublic, Status: st, CreatedAt: v.CreatedAt, UpdatedAt: v.UpdatedAt}
 }

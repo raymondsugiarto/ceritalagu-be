@@ -42,18 +42,19 @@ const (
 
 // Voucher is one discount code (table voucher).
 type Voucher struct {
-	ID             string
-	Code           string
-	DiscountAmount int64     // whole IDR off the sale price
-	Quota          int       // affiliate vouchers: 0 means unlimited
-	ExpiresAt      time.Time // affiliate vouchers: zero means never expires
-	Type           VoucherType
-	AffiliateID    string // set for affiliate vouchers
-	IsActive       bool
-	IsPublic       bool  // promoted on the public site (the landing banner)
-	Used           int64 // live orders using it (filled by List only)
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
+	ID              string
+	Code            string
+	DiscountAmount  int64     // whole IDR off the sale price (manual vouchers)
+	DiscountPercent int       // 0: use DiscountAmount; 1-100: that share of the sale price (affiliate vouchers)
+	Quota           int       // affiliate vouchers: 0 means unlimited
+	ExpiresAt       time.Time // affiliate vouchers: zero means never expires
+	Type            VoucherType
+	AffiliateID     string // set for affiliate vouchers
+	IsActive        bool
+	IsPublic        bool  // promoted on the public site (the landing banner)
+	Used            int64 // live orders using it (filled by List only)
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
 }
 
 // Unlimited reports whether v has no use limit (an affiliate voucher with quota 0).
@@ -84,7 +85,11 @@ type Promo struct {
 func Quote(p Prices, v *Voucher) (discount, total int64) {
 	total = p.Sale
 	if v != nil {
-		total = max(p.Sale-v.DiscountAmount, min(p.MinPayable, p.Sale))
+		off := v.DiscountAmount
+		if v.DiscountPercent > 0 {
+			off = p.Sale * int64(v.DiscountPercent) / 100 // rounded down to whole IDR
+		}
+		total = max(p.Sale-off, min(p.MinPayable, p.Sale))
 	}
 	return p.Sale - total, total
 }

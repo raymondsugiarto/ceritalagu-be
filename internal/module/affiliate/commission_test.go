@@ -335,7 +335,7 @@ func TestMe_Dashboard(t *testing.T) {
 		t.Fatal(err)
 	}
 	if out.Status != StatusActive || out.Code != "RINA" || out.Link != "https://ceritalagu.test/?kode=RINA" ||
-		out.DiscountAmount != 15000 || out.CommissionPercent == nil || *out.CommissionPercent != 20 {
+		out.DiscountPercent != 10 || out.CommissionPercent == nil || *out.CommissionPercent != 20 {
 		t.Fatalf("out: %+v", out)
 	}
 	// c1 was paid by the payout above; c4 is the only unpaid; void is excluded from sales.

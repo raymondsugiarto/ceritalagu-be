@@ -52,9 +52,10 @@ func (p ResolvedProvider) Snapshot() map[string]any {
 	}
 }
 
-// Providers resolves the active provider per category.
+// Providers resolves the provider per category: the active one, or a chosen one for the playground.
 type Providers interface {
 	Active(ctx context.Context, c aiprovider.Category) (ResolvedProvider, error)
+	ByID(ctx context.Context, c aiprovider.Category, id string) (ResolvedProvider, error)
 }
 
 // Storage keeps audio files (private bucket in production).

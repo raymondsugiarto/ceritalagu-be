@@ -6,14 +6,14 @@ import "time"
 // type. Bank details are not asked here: the affiliate fills them in on the dashboard
 // (PUT /affiliate/me/bank). Shape only here: formats, password rules and uniqueness are checked by the service.
 type SignUpInput struct {
-	Name              string `json:"name" validate:"required,max=100"`
-	Email             string `json:"email" validate:"required,max=255"`
-	Phone             string `json:"phone" validate:"required,max=30"`
-	Username          string `json:"username" validate:"required,max=30"`
-	Password          string `json:"password" validate:"required"`
-	PasswordConfirm   string `json:"password_confirm" validate:"required"`
-	Code              string `json:"code" validate:"required,max=30"`
-	PromoChannel      string `json:"promo_channel" validate:"max=500"`
+	Name            string `json:"name" validate:"required,max=100"`
+	Email           string `json:"email" validate:"required,max=255"`
+	Phone           string `json:"phone" validate:"required,max=30"`
+	Username        string `json:"username" validate:"required,max=30"`
+	Password        string `json:"password" validate:"required"`
+	PasswordConfirm string `json:"password_confirm" validate:"required"`
+	Code            string `json:"code" validate:"required,max=30"`
+	PromoChannel    string `json:"promo_channel" validate:"max=500"`
 }
 
 // SignUpOutput is the answer to a sign-up: always pending until an admin approves it.
@@ -55,7 +55,7 @@ type MeOutput struct {
 	BankUpdatedAt     *time.Time `json:"bank_updated_at,omitempty"`
 	CreatedAt         time.Time  `json:"created_at"`
 	// The fields below are filled by Me only.
-	DiscountAmount    int64          `json:"discount_amount,omitempty"`
+	DiscountPercent   int            `json:"discount_percent,omitempty"`
 	CommissionPercent *int           `json:"commission_percent,omitempty"`
 	Totals            *Totals        `json:"totals,omitempty"`
 	Commissions       []MeCommission `json:"commissions"`
@@ -108,14 +108,14 @@ type VoidInput struct {
 type ApproveInput struct {
 	Code              string `json:"code" validate:"max=30"`
 	CommissionPercent *int   `json:"commission_percent"`
-	DiscountAmount    *int64 `json:"discount_amount"`
+	DiscountPercent   *int   `json:"discount_percent"`
 }
 
 // SettingsInput is PUT /admin/affiliate-settings. A nil Enabled keeps the current value, so a body that
 // omits it cannot close registration by accident.
 type SettingsInput struct {
 	DefaultCommissionPercent int   `json:"default_commission_percent"`
-	DefaultDiscountAmount    int64 `json:"default_discount_amount"`
+	DefaultDiscountPercent   int   `json:"default_discount_percent"`
 	Enabled                  *bool `json:"enabled"`
 }
 
@@ -123,7 +123,7 @@ type SettingsInput struct {
 // affiliate's voucher.
 type AdminUpdateInput struct {
 	CommissionPercent *int    `json:"commission_percent"`
-	DiscountAmount    *int64  `json:"discount_amount"`
+	DiscountPercent   *int    `json:"discount_percent"`
 	Note              *string `json:"note"`
 }
 
@@ -144,7 +144,7 @@ type AdminAffiliateOutput struct {
 	Code              string     `json:"code"`
 	CommissionPercent *int       `json:"commission_percent"` // nil: the default applies
 	EffectivePercent  int        `json:"effective_percent"`
-	DiscountAmount    int64      `json:"discount_amount"` // the voucher's; 0 before approval
+	DiscountPercent   int        `json:"discount_percent"` // the voucher's; 0 before approval
 	PromoChannel      string     `json:"promo_channel"`
 	BankName          string     `json:"bank_name"`
 	BankAccountMasked string     `json:"bank_account_masked"`
@@ -195,9 +195,9 @@ type AdminPayout struct {
 
 // ProgramOutput is GET /affiliate/program (public).
 type ProgramOutput struct {
-	Enabled                  bool  `json:"enabled"`
-	DefaultDiscountAmount    int64 `json:"default_discount_amount"`
-	DefaultCommissionPercent int   `json:"default_commission_percent"`
+	Enabled                  bool `json:"enabled"`
+	DefaultDiscountPercent   int  `json:"default_discount_percent"`
+	DefaultCommissionPercent int  `json:"default_commission_percent"`
 }
 
 // RevealOutput is POST /admin/affiliates/:id/reveal-account.

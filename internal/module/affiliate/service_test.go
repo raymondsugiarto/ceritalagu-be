@@ -264,7 +264,7 @@ func (m *memRepo) GetVoucher(_ context.Context, id string) (pricing.Voucher, err
 	}
 	return v, nil
 }
-func (m *memRepo) SetVoucherDiscount(_ context.Context, id string, amount int64, at time.Time) error {
+func (m *memRepo) SetVoucherDiscountPercent(_ context.Context, id string, percent int, at time.Time) error {
 	m.hook()
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -272,7 +272,7 @@ func (m *memRepo) SetVoucherDiscount(_ context.Context, id string, amount int64,
 	if !ok {
 		return pricing.ErrNotFound
 	}
-	v.DiscountAmount, v.UpdatedAt = amount, at
+	v.DiscountPercent, v.UpdatedAt = percent, at
 	m.vouchers[id] = v
 	return nil
 }
@@ -358,7 +358,7 @@ func TestApprove_CreatesAffiliateVoucher(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.Status != StatusActive || out.Code != "RINA" || out.DiscountAmount != 15000 || out.VoucherID == "" {
+	if out.Status != StatusActive || out.Code != "RINA" || out.DiscountPercent != 10 || out.VoucherID == "" {
 		t.Fatalf("out: %+v", out)
 	}
 	v, err := r.repo.GetVoucher(ctx, out.VoucherID)
@@ -366,7 +366,7 @@ func TestApprove_CreatesAffiliateVoucher(t *testing.T) {
 		t.Fatal(err)
 	}
 	if v.Type != pricing.VoucherAffiliate || v.AffiliateID != me.ID || v.Quota != 0 || !v.ExpiresAt.IsZero() ||
-		v.IsPublic || !v.IsActive || v.DiscountAmount != 15000 || v.Code != "RINA" {
+		v.IsPublic || !v.IsActive || v.DiscountPercent != 10 || v.Code != "RINA" {
 		t.Fatalf("voucher: %+v", v)
 	}
 	a, _ := r.repo.GetByID(ctx, me.ID)
@@ -382,14 +382,14 @@ func TestApprove_UsesOverrides(t *testing.T) {
 	r := newRig(t)
 	ctx := context.Background()
 	me := r.signUp(t, "rina", "RINA")
-	pct, disc := 15, int64(5000)
-	out, err := r.svc.Approve(ctx, "admin1", me.ID, ApproveInput{Code: "rina15", CommissionPercent: &pct, DiscountAmount: &disc})
+	pct, disc := 15, 5
+	out, err := r.svc.Approve(ctx, "admin1", me.ID, ApproveInput{Code: "rina15", CommissionPercent: &pct, DiscountPercent: &disc})
 	if err != nil {
 		t.Fatal(err)
 	}
 	a, _ := r.repo.GetByID(ctx, me.ID)
 	v, _ := r.repo.GetVoucher(ctx, out.VoucherID)
-	if a.CommissionPercent == nil || *a.CommissionPercent != 15 || v.DiscountAmount != 5000 || v.Code != "RINA15" {
+	if a.CommissionPercent == nil || *a.CommissionPercent != 15 || v.DiscountPercent != 5 || v.Code != "RINA15" {
 		t.Fatalf("affiliate %+v voucher %+v", a, v)
 	}
 }
@@ -402,8 +402,8 @@ func TestApprove_RejectsBadInput(t *testing.T) {
 	if _, err := r.svc.Approve(ctx, "admin1", me.ID, ApproveInput{CommissionPercent: &bad}); err == nil {
 		t.Fatal("percent 31 accepted")
 	}
-	zero := int64(0)
-	if _, err := r.svc.Approve(ctx, "admin1", me.ID, ApproveInput{DiscountAmount: &zero}); err == nil {
+	zero := 0
+	if _, err := r.svc.Approve(ctx, "admin1", me.ID, ApproveInput{DiscountPercent: &zero}); err == nil {
 		t.Fatal("discount 0 accepted")
 	}
 	// a manual voucher took the code after registration
@@ -513,18 +513,18 @@ func TestSettings_Defaults(t *testing.T) {
 	r := newRig(t)
 	ctx := context.Background()
 	s, err := r.svc.Settings(ctx)
-	if err != nil || s != (Settings{DefaultCommissionPercent: 20, DefaultDiscountAmount: 15000, Enabled: true}) {
+	if err != nil || s != (Settings{DefaultCommissionPercent: 20, DefaultDiscountPercent: 10, Enabled: true}) {
 		t.Fatalf("defaults: %+v %v", s, err)
 	}
-	_, err = r.svc.SaveSettings(ctx, "admin1", SettingsInput{DefaultCommissionPercent: 31, DefaultDiscountAmount: 10000, Enabled: boolPtr(true)})
+	_, err = r.svc.SaveSettings(ctx, "admin1", SettingsInput{DefaultCommissionPercent: 31, DefaultDiscountPercent: 10, Enabled: boolPtr(true)})
 	var ae *apperror.Error
 	if !errors.As(err, &ae) || ae.Status != http.StatusBadRequest {
 		t.Fatalf("percent 31: %v", err)
 	}
-	if _, err := r.svc.SaveSettings(ctx, "admin1", SettingsInput{DefaultCommissionPercent: 12, DefaultDiscountAmount: 0, Enabled: boolPtr(true)}); err == nil {
+	if _, err := r.svc.SaveSettings(ctx, "admin1", SettingsInput{DefaultCommissionPercent: 12, DefaultDiscountPercent: 0, Enabled: boolPtr(true)}); err == nil {
 		t.Fatal("discount 0 accepted")
 	}
-	saved, err := r.svc.SaveSettings(ctx, "admin1", SettingsInput{DefaultCommissionPercent: 12, DefaultDiscountAmount: 7000, Enabled: boolPtr(false)})
+	saved, err := r.svc.SaveSettings(ctx, "admin1", SettingsInput{DefaultCommissionPercent: 12, DefaultDiscountPercent: 7, Enabled: boolPtr(false)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -542,14 +542,14 @@ func TestAdminUpdate_ChangesPercentDiscountNote(t *testing.T) {
 	ctx := context.Background()
 	me := r.signUp(t, "rina", "RINA")
 	out, _ := r.svc.Approve(ctx, "admin1", me.ID, ApproveInput{})
-	pct, disc, note := 20, int64(8000), "teman"
-	got, err := r.svc.AdminUpdate(ctx, "admin1", me.ID, AdminUpdateInput{CommissionPercent: &pct, DiscountAmount: &disc, Note: &note})
+	pct, disc, note := 20, 8, "teman"
+	got, err := r.svc.AdminUpdate(ctx, "admin1", me.ID, AdminUpdateInput{CommissionPercent: &pct, DiscountPercent: &disc, Note: &note})
 	if err != nil {
 		t.Fatal(err)
 	}
 	v, _ := r.repo.GetVoucher(ctx, out.VoucherID)
 	a, _ := r.repo.GetByID(ctx, me.ID)
-	if v.DiscountAmount != 8000 || a.CommissionPercent == nil || *a.CommissionPercent != 20 || a.Note != "teman" || got.EffectivePercent != 20 {
+	if v.DiscountPercent != 8 || a.CommissionPercent == nil || *a.CommissionPercent != 20 || a.Note != "teman" || got.EffectivePercent != 20 {
 		t.Fatalf("voucher %+v affiliate %+v out %+v", v, a, got)
 	}
 	bad := 31
@@ -598,7 +598,7 @@ func TestAdminList_MasksAccountAndFiltersStatus(t *testing.T) {
 		}
 	}
 	d, err := r.svc.AdminGet(ctx, me.ID)
-	if err != nil || d.Phone != me.Phone || d.Username != "rina" || d.DiscountAmount != 15000 {
+	if err != nil || d.Phone != me.Phone || d.Username != "rina" || d.DiscountPercent != 10 {
 		t.Fatalf("detail: %+v %v", d, err)
 	}
 	if _, err := r.svc.AdminList(ctx, "bogus"); err == nil {
@@ -863,10 +863,10 @@ func boolPtr(b bool) *bool { return &b }
 func TestSaveSettings_NilEnabledKeepsCurrent(t *testing.T) {
 	r := newRig(t)
 	ctx := context.Background()
-	if _, err := r.svc.SaveSettings(ctx, "admin1", SettingsInput{DefaultCommissionPercent: 10, DefaultDiscountAmount: 10000, Enabled: boolPtr(false)}); err != nil {
+	if _, err := r.svc.SaveSettings(ctx, "admin1", SettingsInput{DefaultCommissionPercent: 10, DefaultDiscountPercent: 10, Enabled: boolPtr(false)}); err != nil {
 		t.Fatal(err)
 	}
-	got, err := r.svc.SaveSettings(ctx, "admin1", SettingsInput{DefaultCommissionPercent: 12, DefaultDiscountAmount: 5000})
+	got, err := r.svc.SaveSettings(ctx, "admin1", SettingsInput{DefaultCommissionPercent: 12, DefaultDiscountPercent: 5})
 	if err != nil || got.Enabled || got.DefaultCommissionPercent != 12 {
 		t.Fatalf("got %+v err %v", got, err)
 	}
@@ -875,7 +875,7 @@ func TestSaveSettings_NilEnabledKeepsCurrent(t *testing.T) {
 	}
 	// with nothing saved yet, an omitted enabled keeps the default (open)
 	r2 := newRig(t)
-	got, err = r2.svc.SaveSettings(ctx, "admin1", SettingsInput{DefaultCommissionPercent: 12, DefaultDiscountAmount: 5000})
+	got, err = r2.svc.SaveSettings(ctx, "admin1", SettingsInput{DefaultCommissionPercent: 12, DefaultDiscountPercent: 5})
 	if err != nil || !got.Enabled {
 		t.Fatalf("got %+v err %v", got, err)
 	}
@@ -893,12 +893,12 @@ func TestAdminUpdate_AfterSuspendKeepsVoucherInactive(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	disc := int64(7000)
-	if _, err := r.svc.AdminUpdate(ctx, "admin1", me.ID, AdminUpdateInput{DiscountAmount: &disc}); err != nil {
+	disc := 7
+	if _, err := r.svc.AdminUpdate(ctx, "admin1", me.ID, AdminUpdateInput{DiscountPercent: &disc}); err != nil {
 		t.Fatal(err)
 	}
 	v, _ := r.repo.GetVoucher(ctx, out.VoucherID)
-	if v.IsActive || v.DiscountAmount != 7000 {
+	if v.IsActive || v.DiscountPercent != 7 {
 		t.Fatalf("voucher %+v", v)
 	}
 }
@@ -915,7 +915,7 @@ func TestCommissionPercent_CappedAt30(t *testing.T) {
 	if _, err := r.svc.AdminUpdate(ctx, "admin1", me.ID, AdminUpdateInput{CommissionPercent: &over}); err == nil {
 		t.Fatal("31% accepted on update")
 	}
-	if _, err := r.svc.SaveSettings(ctx, "admin1", SettingsInput{DefaultCommissionPercent: over, DefaultDiscountAmount: 10000, Enabled: boolPtr(true)}); err == nil {
+	if _, err := r.svc.SaveSettings(ctx, "admin1", SettingsInput{DefaultCommissionPercent: over, DefaultDiscountPercent: 10, Enabled: boolPtr(true)}); err == nil {
 		t.Fatal("31% accepted as default")
 	}
 }

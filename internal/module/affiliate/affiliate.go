@@ -22,8 +22,8 @@ const SettingKey = "affiliate_program"
 
 // Defaults used until an admin saves the settings.
 const (
-	DefaultCommissionPercent       = 20
-	DefaultDiscountAmount    int64 = 15000
+	DefaultCommissionPercent = 20
+	DefaultDiscountPercent   = 10
 )
 
 var (
@@ -99,14 +99,14 @@ type Affiliate struct {
 
 // Settings are the program settings (setting key affiliate_program).
 type Settings struct {
-	DefaultCommissionPercent int   `json:"default_commission_percent"`
-	DefaultDiscountAmount    int64 `json:"default_discount_amount"`
-	Enabled                  bool  `json:"enabled"` // registration open
+	DefaultCommissionPercent int  `json:"default_commission_percent"`
+	DefaultDiscountPercent   int  `json:"default_discount_percent"`
+	Enabled                  bool `json:"enabled"` // registration open
 }
 
 // DefaultSettings are used while no setting row exists.
 func DefaultSettings() Settings {
-	return Settings{DefaultCommissionPercent: DefaultCommissionPercent, DefaultDiscountAmount: DefaultDiscountAmount, Enabled: true}
+	return Settings{DefaultCommissionPercent: DefaultCommissionPercent, DefaultDiscountPercent: DefaultDiscountPercent, Enabled: true}
 }
 
 // Percent is the commission percent that applies to a under s.
@@ -191,8 +191,8 @@ type Repository interface {
 type VoucherStore interface {
 	VoucherByCode(ctx context.Context, code string) (pricing.Voucher, error)
 	GetVoucher(ctx context.Context, id string) (pricing.Voucher, error)
-	// SetVoucherDiscount changes only the discount (and updated_at), never is_active, quota or expiry.
-	SetVoucherDiscount(ctx context.Context, id string, amount int64, at time.Time) error
+	// SetVoucherDiscountPercent changes only the percent discount (and updated_at), never is_active, quota or expiry.
+	SetVoucherDiscountPercent(ctx context.Context, id string, percent int, at time.Time) error
 }
 
 // Users looks up the customer account linked to an affiliate row from the old flow (UserID set).

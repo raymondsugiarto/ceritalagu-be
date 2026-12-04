@@ -40,8 +40,9 @@ type TesterInfo struct {
 // LyricsTester calls the active providers once for the playground (generation.LyricsTester):
 // TestLyrics on the lyrics & style provider, TestMusic on the music provider.
 type LyricsTester interface {
-	TestLyrics(ctx context.Context, req aiprovider.LyricsStyleRequest, voice questionnaire.Voice) (aiprovider.LyricsStyleResult, TesterInfo, error)
-	TestMusic(ctx context.Context, req aiprovider.MusicRequest) (aiprovider.MusicResult, TesterInfo, error)
+	// providerID picks that provider (active or not); empty uses the active one.
+	TestLyrics(ctx context.Context, providerID string, req aiprovider.LyricsStyleRequest, voice questionnaire.Voice) (aiprovider.LyricsStyleResult, TesterInfo, error)
+	TestMusic(ctx context.Context, providerID string, req aiprovider.MusicRequest) (aiprovider.MusicResult, TesterInfo, error)
 }
 
 // Auditor records back-office changes (audit.GormRecorder).
@@ -202,7 +203,7 @@ func (s *Service) Playground(ctx context.Context, in PlaygroundInput) (Playgroun
 	}
 	style := SongStyle(a, hints)
 	t0 := s.now()
-	res, info, err := s.tester.TestLyrics(ctx,
+	res, info, err := s.tester.TestLyrics(ctx, in.LyricsProviderID,
 		aiprovider.LyricsStyleRequest{SystemPrompt: rendered.SystemPrompt, UserPrompt: rendered.UserPrompt, Language: lang, StylePrompt: style},
 		a.Voice)
 	out.DurationMS = s.now().Sub(t0).Milliseconds()
@@ -233,7 +234,7 @@ func (s *Service) Playground(ctx context.Context, in PlaygroundInput) (Playgroun
 func (s *Service) PlaygroundMusic(ctx context.Context, adminID string, in MusicPlaygroundInput) (MusicPlaygroundOutput, error) {
 	var out MusicPlaygroundOutput
 	t0 := s.now()
-	res, info, err := s.tester.TestMusic(ctx, aiprovider.MusicRequest{Lyrics: in.Lyrics, StylePrompt: in.StylePrompt})
+	res, info, err := s.tester.TestMusic(ctx, in.MusicProviderID, aiprovider.MusicRequest{Lyrics: in.Lyrics, StylePrompt: in.StylePrompt})
 	out.DurationMS = s.now().Sub(t0).Milliseconds()
 	out.Provider, out.Model = info.Provider, info.Model
 	if err != nil {

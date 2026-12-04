@@ -59,6 +59,11 @@ func (fakePrompts) Hints(context.Context, questionnaire.Answers) (prompt.Hints, 
 
 type fakeProviders struct{ missing aiprovider.Category }
 
+// ByID is unused by the pipeline; the playground tests cover it.
+func (f fakeProviders) ByID(ctx context.Context, c aiprovider.Category, _ string) (ResolvedProvider, error) {
+	return f.Active(ctx, c)
+}
+
 func (f fakeProviders) Active(_ context.Context, c aiprovider.Category) (ResolvedProvider, error) {
 	if c == f.missing {
 		return ResolvedProvider{}, errors.New("none active")

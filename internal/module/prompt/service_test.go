@@ -88,12 +88,12 @@ type fakeTester struct {
 	musicErr error
 }
 
-func (f *fakeTester) TestMusic(_ context.Context, req aiprovider.MusicRequest) (aiprovider.MusicResult, TesterInfo, error) {
+func (f *fakeTester) TestMusic(_ context.Context, _ string, req aiprovider.MusicRequest) (aiprovider.MusicResult, TesterInfo, error) {
 	f.gotMusic = req
 	return f.music, TesterInfo{Provider: "MiniMax", Model: "music-3.0"}, f.musicErr
 }
 
-func (f *fakeTester) TestLyrics(_ context.Context, req aiprovider.LyricsStyleRequest, _ questionnaire.Voice) (aiprovider.LyricsStyleResult, TesterInfo, error) {
+func (f *fakeTester) TestLyrics(_ context.Context, _ string, req aiprovider.LyricsStyleRequest, _ questionnaire.Voice) (aiprovider.LyricsStyleResult, TesterInfo, error) {
 	f.got = req
 	return f.res, TesterInfo{Provider: "MiniMax", Model: "M2"}, f.err
 }

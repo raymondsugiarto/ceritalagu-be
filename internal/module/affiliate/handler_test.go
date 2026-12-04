@@ -211,7 +211,7 @@ func TestHandler_ProgramIsPublic(t *testing.T) {
 	h := newHTTPRig(t)
 	code, env := h.call(t, http.MethodGet, "/affiliate/program", "", nil)
 	d, _ := env["data"].(map[string]any)
-	if code != http.StatusOK || d["enabled"] != true || d["default_discount_amount"] != float64(15000) ||
+	if code != http.StatusOK || d["enabled"] != true || d["default_discount_percent"] != float64(10) ||
 		d["default_commission_percent"] != float64(20) {
 		t.Fatalf("%d %v", code, env)
 	}
@@ -277,15 +277,15 @@ func TestHandler_Flow(t *testing.T) {
 	if d := env["data"].(map[string]any); code != 200 || d["bank_account_number"] != "1234567890" {
 		t.Fatalf("reveal: %d %v", code, env)
 	}
-	code, env = h.call(t, http.MethodPut, "/admin/affiliate-settings", `{"default_commission_percent":12,"default_discount_amount":5000,"enabled":true}`, admin1())
+	code, env = h.call(t, http.MethodPut, "/admin/affiliate-settings", `{"default_commission_percent":12,"default_discount_percent":5,"enabled":true}`, admin1())
 	if code != 200 {
 		t.Fatalf("settings: %d %v", code, env)
 	}
-	code, env = h.call(t, http.MethodPut, "/admin/affiliate-settings", `{"default_commission_percent":12,"default_discount_amount":5000,"enabled":false}`, admin1())
+	code, env = h.call(t, http.MethodPut, "/admin/affiliate-settings", `{"default_commission_percent":12,"default_discount_percent":5,"enabled":false}`, admin1())
 	if d, _ := env["data"].(map[string]any); code != 200 || d["enabled"] != false {
 		t.Fatalf("settings close: %d %v", code, env)
 	}
-	code, env = h.call(t, http.MethodPut, "/admin/affiliate-settings", `{"default_commission_percent":15,"default_discount_amount":5000}`, admin1())
+	code, env = h.call(t, http.MethodPut, "/admin/affiliate-settings", `{"default_commission_percent":15,"default_discount_percent":5}`, admin1())
 	if d, _ := env["data"].(map[string]any); code != 200 || d["enabled"] != false || d["default_commission_percent"] != float64(15) {
 		t.Fatalf("settings without enabled must keep it: %d %v", code, env)
 	}

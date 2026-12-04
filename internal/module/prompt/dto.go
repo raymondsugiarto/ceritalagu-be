@@ -81,6 +81,8 @@ type PlaygroundInput struct {
 	SystemPrompt string        `json:"system_prompt" validate:"required,max=20000"`
 	UserPrompt   string        `json:"user_prompt"   validate:"required,max=20000"`
 	Answers      SampleAnswers `json:"answers"`
+	// LyricsProviderID picks the lyrics & style provider to try; empty uses the active one.
+	LyricsProviderID string `json:"lyrics_provider_id" validate:"max=36"`
 }
 
 // RenderOutput is the prompt exactly as the AI would receive it.
@@ -123,6 +125,8 @@ type MusicPlaygroundInput struct {
 	Title       string `json:"title"        validate:"max=255"`
 	Lyrics      string `json:"lyrics"       validate:"required,max=3500"`
 	StylePrompt string `json:"style_prompt" validate:"max=2000"`
+	// MusicProviderID picks the music provider to try; empty uses the active one.
+	MusicProviderID string `json:"music_provider_id" validate:"max=36"`
 }
 
 // MusicPlaygroundOutput is one music run. Like PlaygroundOutput, a provider failure is OK=false, not an

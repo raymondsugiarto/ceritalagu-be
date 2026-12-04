@@ -54,6 +54,9 @@ func (s *Service) Settings(ctx context.Context) (Settings, error) {
 	if err != nil {
 		return Settings{}, apperror.Internal(err)
 	}
+	if st.DefaultDiscountPercent == 0 { // saved before the discount was a percent
+		st.DefaultDiscountPercent = DefaultDiscountPercent
+	}
 	return st, nil
 }
 
@@ -62,14 +65,14 @@ func (s *Service) SaveSettings(ctx context.Context, actorID string, in SettingsI
 	if err := validatePercent(in.DefaultCommissionPercent, "default_commission_percent"); err != nil {
 		return Settings{}, err
 	}
-	if in.DefaultDiscountAmount <= 0 {
-		return Settings{}, apperror.BadRequest("Diskon default harus lebih dari 0.")
+	if err := validateDiscountPercent(in.DefaultDiscountPercent, "default_discount_percent"); err != nil {
+		return Settings{}, err
 	}
 	old, err := s.Settings(ctx)
 	if err != nil {
 		return Settings{}, err
 	}
-	next := Settings{DefaultCommissionPercent: in.DefaultCommissionPercent, DefaultDiscountAmount: in.DefaultDiscountAmount, Enabled: old.Enabled}
+	next := Settings{DefaultCommissionPercent: in.DefaultCommissionPercent, DefaultDiscountPercent: in.DefaultDiscountPercent, Enabled: old.Enabled}
 	if in.Enabled != nil {
 		next.Enabled = *in.Enabled
 	}
@@ -227,18 +230,18 @@ func (s *Service) Approve(ctx context.Context, actorID, id string, in ApproveInp
 			return AdminAffiliateOutput{}, err
 		}
 	}
-	discount := st.DefaultDiscountAmount
-	if in.DiscountAmount != nil {
-		discount = *in.DiscountAmount
+	discount := st.DefaultDiscountPercent
+	if in.DiscountPercent != nil {
+		discount = *in.DiscountPercent
 	}
-	if discount <= 0 {
-		return AdminAffiliateOutput{}, apperror.BadRequest("Diskon harus lebih dari 0.")
+	if err := validateDiscountPercent(discount, "discount_percent"); err != nil {
+		return AdminAffiliateOutput{}, err
 	}
 	if err := s.ensureCodeFree(ctx, code, a.ID); err != nil {
 		return AdminAffiliateOutput{}, err
 	}
 	now := s.now()
-	v := pricing.Voucher{ID: uuid.NewString(), Code: code, DiscountAmount: discount, Quota: 0,
+	v := pricing.Voucher{ID: uuid.NewString(), Code: code, DiscountPercent: discount, Quota: 0,
 		Type: pricing.VoucherAffiliate, AffiliateID: a.ID, IsActive: true, IsPublic: false, CreatedAt: now, UpdatedAt: now}
 	a.Status, a.RequestedCode, a.VoucherID = StatusActive, code, v.ID
 	if in.CommissionPercent != nil {
@@ -250,7 +253,7 @@ func (s *Service) Approve(ctx context.Context, actorID, id string, in ApproveInp
 		return AdminAffiliateOutput{}, mapWriteErr(err)
 	}
 	s.record(ctx, "admin", actorID, "affiliate.approve", "affiliate", a.ID, map[string]any{
-		"code": code, "commission_percent": a.Percent(st), "discount_amount": discount, "voucher_id": v.ID})
+		"code": code, "commission_percent": a.Percent(st), "discount_percent": discount, "voucher_id": v.ID})
 	o, _ := s.adminOutput(ctx, a, st)
 	return o, nil
 }
@@ -304,12 +307,14 @@ func (s *Service) AdminUpdate(ctx context.Context, actorID, id string, in AdminU
 			return AdminAffiliateOutput{}, err
 		}
 	}
-	if in.DiscountAmount != nil && *in.DiscountAmount <= 0 {
-		return AdminAffiliateOutput{}, apperror.BadRequest("Diskon harus lebih dari 0.")
+	if in.DiscountPercent != nil {
+		if err := validateDiscountPercent(*in.DiscountPercent, "discount_percent"); err != nil {
+			return AdminAffiliateOutput{}, err
+		}
 	}
 	changed := map[string]any{}
 	now := s.now()
-	if in.DiscountAmount != nil {
+	if in.DiscountPercent != nil {
 		if a.VoucherID == "" {
 			return AdminAffiliateOutput{}, apperror.Conflict("Diskon baru bisa diatur setelah afiliasi disetujui.")
 		}
@@ -317,9 +322,9 @@ func (s *Service) AdminUpdate(ctx context.Context, actorID, id string, in AdminU
 		if err != nil {
 			return AdminAffiliateOutput{}, voucherErr(err)
 		}
-		if v.DiscountAmount != *in.DiscountAmount {
-			changed["discount_amount"] = map[string]any{"from": v.DiscountAmount, "to": *in.DiscountAmount}
-			if err := s.vouchers.SetVoucherDiscount(ctx, v.ID, *in.DiscountAmount, now); err != nil {
+		if v.DiscountPercent != *in.DiscountPercent {
+			changed["discount_percent"] = map[string]any{"from": v.DiscountPercent, "to": *in.DiscountPercent}
+			if err := s.vouchers.SetVoucherDiscountPercent(ctx, v.ID, *in.DiscountPercent, now); err != nil {
 				return AdminAffiliateOutput{}, voucherErr(err)
 			}
 		}
@@ -418,15 +423,15 @@ func (s *Service) adminOutput(ctx context.Context, a Affiliate, st Settings) (Ad
 	if err != nil {
 		s.log.WarnContext(ctx, "affiliate owner lookup failed", "affiliate_id", a.ID, "user_id", a.UserID, "error", err)
 	}
-	code, discount := a.RequestedCode, int64(0)
+	code, discount := a.RequestedCode, 0
 	if a.VoucherID != "" {
 		if v, err := s.vouchers.GetVoucher(ctx, a.VoucherID); err == nil {
-			code, discount = v.Code, v.DiscountAmount
+			code, discount = v.Code, v.DiscountPercent
 		}
 	}
 	return AdminAffiliateOutput{ID: a.ID, UserID: a.UserID, UserName: linked.Name, UserEmail: linked.Email,
 		Username: a.Username, Name: contact.Name, Email: contact.Email, Phone: contact.Phone, Status: a.Status,
-		Code: code, CommissionPercent: a.CommissionPercent, EffectivePercent: a.Percent(st), DiscountAmount: discount,
+		Code: code, CommissionPercent: a.CommissionPercent, EffectivePercent: a.Percent(st), DiscountPercent: discount,
 		PromoChannel: a.PromoChannel, BankName: a.BankName, BankAccountMasked: MaskAccount(a.BankAccountNumber),
 		BankAccountHolder: a.BankAccountHolder, BankUpdatedAt: a.BankUpdatedAt, Note: a.Note, VoucherID: a.VoucherID,
 		ApprovedAt: a.ApprovedAt, CreatedAt: a.CreatedAt}, linked
@@ -481,6 +486,14 @@ func validateBank(bankName, number, holder string) (string, error) {
 // MaxCommissionPercent is the highest commission an affiliate can get; the landing page promises
 // "Komisi Maksimal 30%".
 const MaxCommissionPercent = 30
+
+// validateDiscountPercent checks a buyer discount: a share of the sale price, 1 to 100 percent.
+func validateDiscountPercent(p int, field string) error {
+	if p < 1 || p > 100 {
+		return apperror.BadRequest(fmt.Sprintf("%s harus antara 1 dan 100.", field))
+	}
+	return nil
+}
 
 func validatePercent(p int, field string) error {
 	if p < 0 || p > MaxCommissionPercent {

@@ -24,19 +24,20 @@ type settingRow struct {
 func (settingRow) TableName() string { return "setting" }
 
 type voucherRow struct {
-	ID             string         `gorm:"column:id;primaryKey"`
-	Code           string         `gorm:"column:code"`
-	DiscountAmount int64          `gorm:"column:discount_amount"`
-	Quota          int            `gorm:"column:quota"`
-	ExpiresAt      *time.Time     `gorm:"column:expires_at"` // NULL: never expires (affiliate vouchers)
-	Type           string         `gorm:"column:type"`
-	AffiliateID    *string        `gorm:"column:affiliate_id"`
-	IsActive       bool           `gorm:"column:is_active"`
-	IsPublic       bool           `gorm:"column:is_public"`
-	Used           int64          `gorm:"column:used;->"` // read-only: computed in ListVouchers
-	CreatedAt      time.Time      `gorm:"column:created_at"`
-	UpdatedAt      time.Time      `gorm:"column:updated_at"`
-	DeletedAt      gorm.DeletedAt `gorm:"column:deleted_at"`
+	ID              string         `gorm:"column:id;primaryKey"`
+	Code            string         `gorm:"column:code"`
+	DiscountAmount  int64          `gorm:"column:discount_amount"`
+	DiscountPercent *int           `gorm:"column:discount_percent"` // NULL: use discount_amount
+	Quota           int            `gorm:"column:quota"`
+	ExpiresAt       *time.Time     `gorm:"column:expires_at"` // NULL: never expires (affiliate vouchers)
+	Type            string         `gorm:"column:type"`
+	AffiliateID     *string        `gorm:"column:affiliate_id"`
+	IsActive        bool           `gorm:"column:is_active"`
+	IsPublic        bool           `gorm:"column:is_public"`
+	Used            int64          `gorm:"column:used;->"` // read-only: computed in ListVouchers
+	CreatedAt       time.Time      `gorm:"column:created_at"`
+	UpdatedAt       time.Time      `gorm:"column:updated_at"`
+	DeletedAt       gorm.DeletedAt `gorm:"column:deleted_at"`
 }
 
 func (voucherRow) TableName() string { return "voucher" }
@@ -165,13 +166,13 @@ func (r *GormRepository) SetVoucherActiveTx(tx *gorm.DB, id string, active bool,
 	return nil
 }
 
-// SetVoucherDiscount changes only discount_amount and updated_at, so a stale read elsewhere can never
-// switch a voucher on or change its quota or expiry (the affiliate module owns its vouchers' discount).
-func (r *GormRepository) SetVoucherDiscount(ctx context.Context, id string, amount int64, at time.Time) error {
+// SetVoucherDiscountPercent changes only the percent discount and updated_at, so a stale read elsewhere
+// can never switch a voucher on or change its quota or expiry (the affiliate module owns its vouchers' discount).
+func (r *GormRepository) SetVoucherDiscountPercent(ctx context.Context, id string, percent int, at time.Time) error {
 	res := r.db.WithContext(ctx).Model(&voucherRow{}).Where("id = ?", id).
-		Updates(map[string]any{"discount_amount": amount, "updated_at": at})
+		Updates(map[string]any{"discount_percent": percent, "updated_at": at})
 	if res.Error != nil {
-		return fmt.Errorf("set voucher %s discount: %w", id, res.Error)
+		return fmt.Errorf("set voucher %s discount percent: %w", id, res.Error)
 	}
 	if res.RowsAffected == 0 {
 		return ErrNotFound
@@ -236,7 +237,12 @@ func fromVoucher(v Voucher) *voucherRow {
 	if v.AffiliateID != "" {
 		aff = &v.AffiliateID
 	}
-	return &voucherRow{ID: v.ID, Code: v.Code, DiscountAmount: v.DiscountAmount, Quota: v.Quota,
+	var pct *int
+	if v.DiscountPercent > 0 {
+		p := v.DiscountPercent
+		pct = &p
+	}
+	return &voucherRow{ID: v.ID, Code: v.Code, DiscountAmount: v.DiscountAmount, DiscountPercent: pct, Quota: v.Quota,
 		ExpiresAt: expiresPtr(v.ExpiresAt), Type: string(typ), AffiliateID: aff,
 		IsActive: v.IsActive, IsPublic: v.IsPublic, CreatedAt: v.CreatedAt, UpdatedAt: v.UpdatedAt}
 }
@@ -245,6 +251,9 @@ func (m voucherRow) toVoucher() Voucher {
 	v := Voucher{ID: m.ID, Code: m.Code, DiscountAmount: m.DiscountAmount, Quota: m.Quota,
 		Type: VoucherType(m.Type), IsActive: m.IsActive, IsPublic: m.IsPublic, Used: m.Used,
 		CreatedAt: m.CreatedAt, UpdatedAt: m.UpdatedAt}
+	if m.DiscountPercent != nil {
+		v.DiscountPercent = *m.DiscountPercent
+	}
 	if v.Type == "" { // rows from before the type column
 		v.Type = VoucherManual
 	}
