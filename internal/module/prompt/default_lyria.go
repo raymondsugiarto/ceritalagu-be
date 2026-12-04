@@ -11,17 +11,18 @@ import "github.com/yourorg/music-api/internal/module/aiprovider"
 //
 // Earlier songs sounded recited and dragged: the old English prompt gave no vocal direction, and the
 // style hints can contradict each other ("slow tempo" from the genre, "mid tempo" from the mood).
-// So the prompt asks for a fully sung, melodic vocal and one steady tempo in BPM.
+// So the prompt asks for a fully sung, melodic vocal and a steady tempo with a BPM floor. It states
+// facts, not if/then choices: Lyria is a music model, not a reasoning one. Nothing asks the singer to
+// stretch syllables, which made the delivery drag.
 var LyriaDefault = Template{
 	Name:        "default-lyria",
 	Version:     0,
 	AdapterType: string(aiprovider.AdapterLyriaSong),
-	SystemPrompt: `Lagu {{genre}} yang utuh dan DINYANYIKAN penuh dengan melodi, sebagai kado pribadi. Bahasa lirik: {{language}}.
+	SystemPrompt: `Lagu {{genre}} yang utuh dan dinyanyikan penuh dengan melodi, sebagai kado pribadi. Bahasa lirik: {{language}}.
 
 Arah musik: {{style}}.
-- Pilih satu tempo yang stabil dan pertahankan sampai akhir; lagu tidak boleh melambat, tersendat, atau berhenti-henti.
-  Untuk balada sekitar 76 BPM dengan ketukan yang terasa (piano atau gitar yang terus bergerak, perkusi ringan masuk di chorus).
-  Untuk lagu yang lebih ceria sekitar 100 BPM. Jika arah musik menyebut tempo yang berbeda-beda, ambil tengahnya.
+- Tempo stabil dan mengalir dari awal sampai akhir, tidak lebih lambat dari 72 BPM; balada sekitar 76 BPM. Lagu tidak melambat, tersendat, atau berhenti-henti.
+- Ketukan sudah terasa sejak verse pertama: piano atau gitar yang bergerak ritmis, perkusi ringan masuk di chorus.
 - Durasi sekitar 2,5 sampai 3 menit.
 - Struktur: [Intro] -> [Verse 1] -> [Chorus] -> [Verse 2] -> [Chorus] -> [Bridge] -> [Chorus] -> [Outro].
 - Intro instrumental singkat, paling lama 8 detik, lalu vokal langsung masuk.
@@ -29,7 +30,7 @@ Arah musik: {{style}}.
 Vokal:
 - Vokal utama {{voice}}, hangat dan ekspresif, bernyanyi dengan nada dan melodi di setiap baris seperti rekaman studio penyanyi pop Indonesia.
 - Bukan membaca, bercerita, berdeklamasi, atau berbicara. Tanpa narasi, tanpa rap, tanpa bagian spoken word.
-- Frasa mengalir mengikuti ketukan; suku kata di akhir baris boleh dipanjangkan seperti lagu pada umumnya.
+- Ritme vokal mengikuti ketukan dan terus bergerak; kata tidak diseret atau dipanjang-panjangkan.
 - Chorus adalah bagian paling melodis dan paling mudah diingat, diulang dengan lirik yang sama, dengan sedikit harmoni vokal latar.
 
 Lirik:

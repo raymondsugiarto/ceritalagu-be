@@ -48,10 +48,10 @@ func TestLyriaDefaultRender(t *testing.T) {
 	sys, user := Render(LyriaDefault, a, h)
 
 	for _, want := range []string{
-		"Lagu Pop Balada yang utuh dan DINYANYIKAN", // genre first, as the Lyria guide asks
+		"Lagu Pop Balada yang utuh dan dinyanyikan penuh", // genre first, as the Lyria guide asks
 		"Arah musik: emotional ballad, piano and strings, slow tempo, Mid tempo, soft and intimate, male vocal",
-		"Vokal utama pria", "76 BPM", "Bahasa lirik: Bahasa Indonesia",
-		"Aturan keamanan", // safety block in the song language
+		"Vokal utama pria", "tidak lebih lambat dari 72 BPM", "Bahasa lirik: Bahasa Indonesia",
+		"Batasan:", // safety block in the song language
 	} {
 		if !strings.Contains(sys, want) {
 			t.Errorf("system prompt lacks %q", want)
@@ -59,6 +59,12 @@ func TestLyriaDefaultRender(t *testing.T) {
 	}
 	if strings.Contains(sys, "Safety rules") || strings.Contains(sys, "{{") {
 		t.Errorf("system prompt has the English safety block or a raw placeholder:\n%s", sys)
+	}
+	// Lyria sings words from its prompt: no technical terms, and nothing that asks for dragged syllables.
+	for _, banned := range []string{"AI", "prompt", "server", "model", "dipanjangkan", "Jika "} {
+		if strings.Contains(sys, banned) {
+			t.Errorf("Lyria prompt contains %q:\n%s", banned, sys)
+		}
 	}
 	if !strings.Contains(user, "Nama: Siti, panggilan: Mama") || !strings.Contains(user, "Pesan dari hati: terima kasih") {
 		t.Errorf("user prompt missing answers:\n%s", user)
