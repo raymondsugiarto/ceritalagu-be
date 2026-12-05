@@ -49,8 +49,8 @@ func TestLyriaDefaultRender(t *testing.T) {
 
 	for _, want := range []string{
 		"Lagu Pop Balada yang utuh dan dinyanyikan penuh", // genre first, as the Lyria guide asks
-		"Arah musik: emotional ballad, piano and strings, slow tempo, Mid tempo, soft and intimate, male vocal",
-		"Vokal utama pria", "tidak lebih lambat dari 72 BPM", "Bahasa lirik: Bahasa Indonesia",
+		"Nuansa dari pilihan pelanggan: emotional ballad, piano and strings, slow tempo, Mid tempo, soft and intimate, male vocal",
+		"Vokal utama pria", "heartfelt pop, 112 BPM", "[0:52 - 1:26] Chorus", "Bahasa lirik: Bahasa Indonesia",
 		"Batasan:", // safety block in the song language
 	} {
 		if !strings.Contains(sys, want) {
