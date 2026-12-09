@@ -23,21 +23,21 @@ var ErrNotFound = errors.New("gift not found")
 
 // Gift is one link to a paid song, opened with a pass code.
 type Gift struct {
-	ID                string
-	UserID            string
-	SongID            string
-	PaymentOrderID    string
-	Token             string
-	PassCodeHash      string
-	PassCodeVersion   int
-	Status            string
-	FailedAttempts    int
-	LockedUntil       *time.Time
-	OpenedCount       int
-	LastOpenedAt      *time.Time
-	RevokedAt         *time.Time
-	CreatedAt         time.Time
-	UpdatedAt         time.Time
+	ID              string
+	UserID          string
+	SongID          string
+	PaymentOrderID  string
+	Token           string
+	PassCodeHash    string
+	PassCodeVersion int
+	Status          string
+	FailedAttempts  int
+	LockedUntil     *time.Time
+	OpenedCount     int
+	LastOpenedAt    *time.Time
+	RevokedAt       *time.Time
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
 }
 
 // PurchasedSong is a song the buyer has fully paid for, with the order that paid for it.
