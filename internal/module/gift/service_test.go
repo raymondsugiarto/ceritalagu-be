@@ -63,6 +63,20 @@ func (r *fakeRepo) ListByUser(_ context.Context, userID string) ([]Gift, error) 
 	return out, nil
 }
 func (r *fakeRepo) Update(_ context.Context, g Gift) error { r.gifts[g.ID] = g; return nil }
+func (r *fakeRepo) RecordWrongAttempt(_ context.Context, id string, now time.Time, max int, lockFor time.Duration) (Gift, error) {
+	g, ok := r.gifts[id]
+	if !ok {
+		return Gift{}, ErrNotFound
+	}
+	g.FailedAttempts++
+	g.UpdatedAt = now
+	if g.FailedAttempts >= max {
+		until := now.Add(lockFor)
+		g.LockedUntil = &until
+	}
+	r.gifts[id] = g
+	return g, nil
+}
 func (r *fakeRepo) PaidSongsForUser(_ context.Context, userID string) ([]PurchasedSong, error) {
 	return r.paid[userID], nil
 }

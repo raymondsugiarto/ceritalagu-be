@@ -93,6 +93,26 @@ func (r *GormRepository) Update(ctx context.Context, g Gift) error {
 	return nil
 }
 
+// RecordWrongAttempt increments failed_attempts and, once it reaches max, sets locked_until, all in one
+// UPDATE. The counter is never read into Go first, so concurrent wrong guesses are each counted.
+func (r *GormRepository) RecordWrongAttempt(ctx context.Context, id string, now time.Time, max int, lockFor time.Duration) (Gift, error) {
+	var m model
+	err := r.db.WithContext(ctx).Raw(`
+		UPDATE gift SET
+			failed_attempts = COALESCE(failed_attempts, 0) + 1,
+			locked_until    = CASE WHEN COALESCE(failed_attempts, 0) + 1 >= ? THEN ? ELSE locked_until END,
+			updated_at      = ?
+		WHERE id = ? AND deleted_at IS NULL
+		RETURNING *`, max, now.Add(lockFor), now, id).Scan(&m).Error
+	if err != nil {
+		return Gift{}, fmt.Errorf("record wrong attempt of gift %s: %w", id, err)
+	}
+	if m.ID == "" {
+		return Gift{}, ErrNotFound
+	}
+	return m.toGift(), nil
+}
+
 // PaidSongsForUser returns the unlocked songs the user paid for, one row per song (the latest paid
 // order), newest purchase first.
 func (r *GormRepository) PaidSongsForUser(ctx context.Context, userID string) ([]PurchasedSong, error) {

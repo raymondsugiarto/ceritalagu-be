@@ -170,21 +170,19 @@ func (s *Service) Open(ctx context.Context, token, raw string) (string, error) {
 	}
 	code := NormalizePassCode(raw)
 	if bcrypt.CompareHashAndPassword([]byte(g.PassCodeHash), []byte(code)) != nil {
-		g.FailedAttempts++
-		g.UpdatedAt = now
-		if g.FailedAttempts >= maxWrongAttempts {
-			until := now.Add(lockDuration)
-			g.LockedUntil = &until
-			g.FailedAttempts = 0
-			if err := s.repo.Update(ctx, g); err != nil {
-				return "", apperror.Internal(err)
-			}
-			return "", tooManyAttempts(lockDuration)
-		}
-		if err := s.repo.Update(ctx, g); err != nil {
+		// Count atomically in the repository, so parallel guesses cannot bypass the lockout.
+		counted, err := s.repo.RecordWrongAttempt(ctx, g.ID, now, maxWrongAttempts, lockDuration)
+		if err != nil {
 			return "", apperror.Internal(err)
 		}
-		return "", apperror.Unauthorized(fmt.Sprintf("Kode salah. Sisa percobaan: %d.", maxWrongAttempts-g.FailedAttempts))
+		if counted.LockedUntil != nil && now.Before(*counted.LockedUntil) {
+			return "", tooManyAttempts(counted.LockedUntil.Sub(now))
+		}
+		left := maxWrongAttempts - counted.FailedAttempts
+		if left < 0 {
+			left = 0
+		}
+		return "", apperror.Unauthorized(fmt.Sprintf("Kode salah. Sisa percobaan: %d.", left))
 	}
 	g.FailedAttempts = 0
 	g.LockedUntil = nil

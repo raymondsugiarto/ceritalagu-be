@@ -57,6 +57,9 @@ type Repository interface {
 	FindByUserSong(ctx context.Context, userID, songID string) (Gift, bool, error)
 	ListByUser(ctx context.Context, userID string) ([]Gift, error)
 	Update(ctx context.Context, g Gift) error
+	// RecordWrongAttempt counts one wrong pass code in a single atomic UPDATE and returns the row. When the
+	// count reaches max it sets locked_until to now+lockFor. Parallel guesses cannot race past the limit.
+	RecordWrongAttempt(ctx context.Context, id string, now time.Time, max int, lockFor time.Duration) (Gift, error)
 	// PaidSongsForUser returns one row per unlocked song the user paid for, newest purchase first.
 	PaidSongsForUser(ctx context.Context, userID string) ([]PurchasedSong, error)
 }

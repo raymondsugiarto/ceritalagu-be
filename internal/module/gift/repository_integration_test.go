@@ -117,3 +117,30 @@ func TestRepo_PaidSongsForUser_OnlyPaidAndUnlocked(t *testing.T) {
 		}
 	})
 }
+
+func TestRepo_RecordWrongAttemptIsAtomicAndLocksAtFive(t *testing.T) {
+	withTx(t, func(ctx context.Context, tx *gorm.DB) {
+		repo := NewGormRepository(tx)
+		now := time.Now().UTC()
+		if err := repo.Create(ctx, newGift("g1", "u1", "s1", "tok-w", now)); err != nil {
+			t.Fatal(err)
+		}
+		var g Gift
+		for i := 1; i <= 4; i++ {
+			var err error
+			g, err = repo.RecordWrongAttempt(ctx, "g1", now, 5, lockDuration)
+			if err != nil || g.FailedAttempts != i || g.LockedUntil != nil {
+				t.Fatalf("attempt %d: failed=%d locked=%v err=%v", i, g.FailedAttempts, g.LockedUntil, err)
+			}
+		}
+		g, err := repo.RecordWrongAttempt(ctx, "g1", now, 5, lockDuration)
+		if err != nil || g.FailedAttempts != 5 || g.LockedUntil == nil || !g.LockedUntil.After(now) {
+			t.Fatalf("5th attempt should lock: failed=%d locked=%v err=%v", g.FailedAttempts, g.LockedUntil, err)
+		}
+		// The counter keeps counting while locked; a sixth wrong guess is still recorded.
+		g, _ = repo.RecordWrongAttempt(ctx, "g1", now, 5, lockDuration)
+		if g.FailedAttempts != 6 {
+			t.Fatalf("counter reset while locked: %d", g.FailedAttempts)
+		}
+	})
+}
