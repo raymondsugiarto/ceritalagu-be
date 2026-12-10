@@ -19,6 +19,9 @@ type Session struct {
 // Visitor is who is calling, resolved by the middleware for every /api/v1 request.
 type Visitor struct {
 	SessionID string // from the cookie, or freshly minted
+	// UserID is the signed-in customer. Only the song routes fill it, to let an owner open their own
+	// songs from any device; everywhere else it stays empty.
+	UserID    string
 	IPHash    string
 	UserAgent string
 }

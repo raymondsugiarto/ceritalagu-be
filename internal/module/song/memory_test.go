@@ -200,3 +200,15 @@ func (q *fakeQueue) Enqueue(_ context.Context, id string) error {
 type fakeAudio struct{}
 
 func (fakeAudio) Get(_ context.Context, key string) ([]byte, error) { return []byte("MP3:" + key), nil }
+
+// assign stores an unlocked song given to userID by an admin: no guest session, only an owner.
+func (r *memRepo) assign(userID string) song.Song {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	s := song.Song{
+		ID: uuid.NewString(), OwnerUserID: userID, Title: "Sampel", Lyrics: "[Verse]\nsatu",
+		PreviewAudioKey: "songs/x/preview.mp3", FullAudioKey: "songs/x/full.mp3", IsUnlocked: true,
+	}
+	r.songs[s.ID] = s
+	return s
+}

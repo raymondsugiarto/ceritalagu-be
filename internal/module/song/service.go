@@ -284,7 +284,7 @@ func (s *Service) ownedJob(ctx context.Context, v guest.Visitor, id string) (Job
 
 func (s *Service) ownedSong(ctx context.Context, v guest.Visitor, id string) (Song, error) {
 	sg, err := s.repo.GetSong(ctx, id)
-	if errors.Is(err, ErrSongNotFound) || (err == nil && sg.GuestSessionID != v.SessionID) {
+	if errors.Is(err, ErrSongNotFound) || (err == nil && !canSeeSong(sg, v)) {
 		return Song{}, apperror.NotFound("song not found")
 	}
 	if err != nil {
@@ -353,4 +353,13 @@ func (s *Service) GiftAudio(ctx context.Context, id string) ([]byte, Song, error
 		return nil, Song{}, apperror.Internal(err)
 	}
 	return data, sg, nil
+}
+
+// canSeeSong: the device that made the song (its guest session), or the signed-in owner on any device.
+// A song given to a customer by an admin has no guest session, so only the owner check applies to it.
+func canSeeSong(sg Song, v guest.Visitor) bool {
+	if sg.GuestSessionID != "" && sg.GuestSessionID == v.SessionID {
+		return true
+	}
+	return v.UserID != "" && sg.OwnerUserID == v.UserID
 }
