@@ -194,7 +194,10 @@ func serve(ctx context.Context) error {
 	srv := app.New(cfg, log, app.NewHealth(database.NewChecker(gdb), newRedisChecker(cfg.Redis)),
 		guest.NewMiddleware(cfg.Security.IPHashSalt, cfg.Security.CookieSecure), // first: every route below needs the visitor
 		questionnaire.NewHandler(questionnaireSvc),
-		song.NewHandler(songSvc),
+		song.NewHandler(songSvc).WithOwner(auth.CookieName, func(ctx context.Context, cookie string) (string, error) {
+			u, err := authSvc.Authenticate(ctx, cookie)
+			return u.ID, err
+		}),
 		payment.NewHandler(paymentSvc),
 		gift.NewHandler(giftSvc, customerGuard, cfg.Security.CookieSecure),
 		gift.NewAnimationAdminHandler(giftSvc, guard.Require(admin.RoleSuperAdmin)),

@@ -1,6 +1,8 @@
 package song
 
 import (
+	"context"
+
 	"github.com/gofiber/fiber/v3"
 	"github.com/google/uuid"
 
@@ -11,11 +13,34 @@ import (
 
 // Handler serves /song-jobs and /songs.
 type Handler struct {
-	svc *Service
+	svc        *Service
+	cookieName string
+	owner      func(ctx context.Context, cookie string) (string, error)
 }
 
 // NewHandler builds the handler.
 func NewHandler(svc *Service) *Handler { return &Handler{svc: svc} }
+
+// WithOwner lets the song routes recognise the signed-in owner: owner turns the customer cookie into
+// a user ID. Without it, songs are only visible on the device that made them.
+func (h *Handler) WithOwner(cookieName string, owner func(ctx context.Context, cookie string) (string, error)) *Handler {
+	h.cookieName, h.owner = cookieName, owner
+	return h
+}
+
+// songVisitor is the caller of a song route: the guest visitor, plus the signed-in user when there is one.
+func (h *Handler) songVisitor(c fiber.Ctx) guest.Visitor {
+	v := guest.FromCtx(c)
+	if h.owner == nil {
+		return v
+	}
+	if cookie := c.Cookies(h.cookieName); cookie != "" {
+		if id, err := h.owner(c.Context(), cookie); err == nil {
+			v.UserID = id
+		}
+	}
+	return v
+}
 
 func (h *Handler) createJob(c fiber.Ctx) error {
 	var in CreateSongJobInput
@@ -58,7 +83,7 @@ func (h *Handler) getSong(c fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	out, err := h.svc.GetSong(c.Context(), guest.FromCtx(c), id)
+	out, err := h.svc.GetSong(c.Context(), h.songVisitor(c), id)
 	if err != nil {
 		return err
 	}
@@ -72,7 +97,7 @@ func (h *Handler) preview(c fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	data, err := h.svc.Preview(c.Context(), guest.FromCtx(c), id)
+	data, err := h.svc.Preview(c.Context(), h.songVisitor(c), id)
 	if err != nil {
 		return err
 	}
@@ -87,7 +112,7 @@ func (h *Handler) fullAudio(c fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	data, sg, err := h.svc.FullAudio(c.Context(), guest.FromCtx(c), id)
+	data, sg, err := h.svc.FullAudio(c.Context(), h.songVisitor(c), id)
 	if err != nil {
 		return err
 	}

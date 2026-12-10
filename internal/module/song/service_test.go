@@ -219,3 +219,31 @@ func TestRegenerateUsesSpareTakeWithoutCallingAI(t *testing.T) {
 		t.Fatalf("second regenerate should enqueue: %+v queue=%v", again, f.queue.ids)
 	}
 }
+
+// A song given to a customer is opened by that customer on any device, and by no one else.
+func TestOwnerOpensGivenSongOnAnotherDevice(t *testing.T) {
+	t.Parallel()
+	f := newFixture()
+	ctx := context.Background()
+	s := f.repo.assign("owner-1")
+
+	other := guest.Visitor{SessionID: uuid.NewString(), UserID: "owner-1"}
+	if _, err := f.svc.GetSong(ctx, other, s.ID); err != nil {
+		t.Fatalf("owner on another device: %v", err)
+	}
+	if _, err := f.svc.Preview(ctx, other, s.ID); err != nil {
+		t.Fatalf("owner preview: %v", err)
+	}
+	if _, _, err := f.svc.FullAudio(ctx, other, s.ID); err != nil {
+		t.Fatalf("owner full audio: %v", err)
+	}
+
+	stranger := guest.Visitor{SessionID: uuid.NewString(), UserID: "someone-else"}
+	if _, err := f.svc.GetSong(ctx, stranger, s.ID); status(err) != http.StatusNotFound {
+		t.Fatalf("other customer: want 404, got %v", err)
+	}
+	anon := guest.Visitor{SessionID: uuid.NewString()}
+	if _, err := f.svc.GetSong(ctx, anon, s.ID); status(err) != http.StatusNotFound {
+		t.Fatalf("anonymous device: want 404, got %v", err)
+	}
+}
