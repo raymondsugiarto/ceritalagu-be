@@ -42,6 +42,7 @@ import (
 	"github.com/yourorg/music-api/internal/module/pricing"
 	"github.com/yourorg/music-api/internal/module/prompt"
 	"github.com/yourorg/music-api/internal/module/questionnaire"
+	"github.com/yourorg/music-api/internal/module/sampleassign"
 	"github.com/yourorg/music-api/internal/module/song"
 	"github.com/yourorg/music-api/internal/module/user"
 	"github.com/yourorg/music-api/internal/secret"
@@ -208,6 +209,7 @@ func serve(ctx context.Context) error {
 		pricing.NewHandler(pricingSvc, guard.Require(admin.RoleSuperAdmin), adminID),
 		prompt.NewHandler(promptSvc, guard.Require(admin.RoleSuperAdmin), adminID),
 		playground.NewHandler(playgroundSvc, guard.Require(admin.RoleSuperAdmin)),
+		sampleassign.NewHandler(sampleassign.NewService(gdb), guard.Require(admin.RoleSuperAdmin)),
 	)
 
 	// ---- Lifecycle ----
