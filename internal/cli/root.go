@@ -31,6 +31,6 @@ func NewRootCmd() *cobra.Command {
 	}
 	root.PersistentFlags().StringVar(&configPath, "config", "", "directory holding *.yml config (overrides CONFIG_PATH)")
 
-	root.AddCommand(newServeCmd(), newWorkerCmd(), newDBCmd(), newAdminCmd(), newMasterDataCmd(), newMailCmd())
+	root.AddCommand(newServeCmd(), newWorkerCmd(), newDBCmd(), newAdminCmd(), newMasterDataCmd(), newMailCmd(), newGiftCmd())
 	return root
 }

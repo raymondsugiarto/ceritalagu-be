@@ -20,4 +20,6 @@ func (h *Handler) RegisterRoutes(r fiber.Router) {
 	r.Post("/gifts/:token/open", perIP("open", 10), h.open)
 	r.Get("/gifts/:token", h.song)
 	r.Get("/gifts/:token/audio", h.audio)
+
+	r.Get("/gift-animations", h.animations)
 }

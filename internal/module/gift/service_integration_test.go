@@ -28,13 +28,16 @@ func TestService_FullFlowOnSQL(t *testing.T) {
 			t.Fatal(err)
 		}
 		songs := fakeSongs{songs: map[string]song.Song{songID: {ID: songID, Title: "Untuk Nadia", Lyrics: "[Bridge]\ntiga", IsUnlocked: true}}}
-		svc := NewService(NewGormRepository(tx), songs, NewCookieSigner("sql-master", AccessTTL))
+		svc := NewService(NewGormRepository(tx), songs, NewCookieSigner("sql-master", AccessTTL)).WithAnimations(NewGormRepository(tx))
 
 		out, err := svc.Create(ctx, buyer, songID)
 		if err != nil {
 			t.Fatalf("Create: %v", err)
 		}
-		if _, err := svc.SetPassCode(ctx, buyer, out.ID, "ab2c3"); err != nil {
+		if _, err := svc.ImportDefaultAnimations(ctx); err != nil {
+			t.Fatalf("ImportDefaultAnimations: %v", err)
+		}
+		if _, err := svc.SetPassCode(ctx, buyer, out.ID, "ab2c3", "gift_box"); err != nil {
 			t.Fatalf("SetPassCode: %v", err)
 		}
 		access, err := svc.Open(ctx, out.Token, "AB2C3")

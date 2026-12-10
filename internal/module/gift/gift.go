@@ -30,6 +30,7 @@ type Gift struct {
 	Token           string
 	PassCodeHash    string
 	PassCodeVersion int
+	AnimationCode   string // the opening animation the buyer chose with the pass code
 	Status          string
 	FailedAttempts  int
 	LockedUntil     *time.Time

@@ -18,6 +18,7 @@ type model struct {
 	Token           string         `gorm:"column:token"`
 	PassCodeHash    string         `gorm:"column:pass_code_hash"`
 	PassCodeVersion int            `gorm:"column:pass_code_version"`
+	AnimationCode   string         `gorm:"column:animation_code"`
 	Status          string         `gorm:"column:status"`
 	FailedAttempts  int            `gorm:"column:failed_attempts"`
 	LockedUntil     *time.Time     `gorm:"column:locked_until"`
@@ -145,14 +146,14 @@ func (r *GormRepository) first(ctx context.Context, where string, arg any) (Gift
 
 func fromGift(g Gift) *model {
 	return &model{ID: g.ID, UserID: g.UserID, SongID: g.SongID, PaymentOrderID: g.PaymentOrderID,
-		Token: g.Token, PassCodeHash: g.PassCodeHash, PassCodeVersion: g.PassCodeVersion, Status: g.Status,
-		FailedAttempts: g.FailedAttempts, LockedUntil: g.LockedUntil, OpenedCount: g.OpenedCount,
+		Token: g.Token, PassCodeHash: g.PassCodeHash, PassCodeVersion: g.PassCodeVersion, AnimationCode: g.AnimationCode,
+		Status: g.Status, FailedAttempts: g.FailedAttempts, LockedUntil: g.LockedUntil, OpenedCount: g.OpenedCount,
 		LastOpenedAt: g.LastOpenedAt, RevokedAt: g.RevokedAt, CreatedAt: g.CreatedAt, UpdatedAt: g.UpdatedAt}
 }
 
 func (m model) toGift() Gift {
 	return Gift{ID: m.ID, UserID: m.UserID, SongID: m.SongID, PaymentOrderID: m.PaymentOrderID,
-		Token: m.Token, PassCodeHash: m.PassCodeHash, PassCodeVersion: m.PassCodeVersion, Status: m.Status,
+		Token: m.Token, PassCodeHash: m.PassCodeHash, PassCodeVersion: m.PassCodeVersion, AnimationCode: m.AnimationCode, Status: m.Status,
 		FailedAttempts: m.FailedAttempts, LockedUntil: m.LockedUntil, OpenedCount: m.OpenedCount,
 		LastOpenedAt: m.LastOpenedAt, RevokedAt: m.RevokedAt, CreatedAt: m.CreatedAt, UpdatedAt: m.UpdatedAt}
 }
