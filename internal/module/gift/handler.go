@@ -66,7 +66,7 @@ func (h *Handler) setPassCode(c fiber.Ctx) error {
 	if err := c.Bind().Body(&in); err != nil {
 		return err
 	}
-	out, err := h.svc.SetPassCode(c.Context(), userID(c), c.Params("id"), in.PassCode)
+	out, err := h.svc.SetPassCode(c.Context(), userID(c), c.Params("id"), in.PassCode, in.AnimationCode)
 	if err != nil {
 		return err
 	}
@@ -170,4 +170,51 @@ func perIP(name string, limit int) fiber.Handler {
 			return apperror.TooMany("Terlalu banyak percobaan. Coba lagi sebentar lagi.").WithReason(apperror.ReasonTooManyAttempts)
 		},
 	})
+}
+
+// animations lists the animations a buyer can choose (public).
+func (h *Handler) animations(c fiber.Ctx) error {
+	out, err := h.svc.ListAnimations(c.Context())
+	if err != nil {
+		return err
+	}
+	return response.OK(c, out)
+}
+
+// AnimationAdminHandler serves the admin master list of gift animations.
+type AnimationAdminHandler struct {
+	svc  *Service
+	auth fiber.Handler
+}
+
+// NewAnimationAdminHandler wires the admin routes behind the admin guard.
+func NewAnimationAdminHandler(svc *Service, auth fiber.Handler) *AnimationAdminHandler {
+	return &AnimationAdminHandler{svc: svc, auth: auth}
+}
+
+// RegisterRoutes mounts the admin routes.
+func (h *AnimationAdminHandler) RegisterRoutes(r fiber.Router) {
+	g := r.Group("/admin/gift-animations", h.auth)
+	g.Get("/", h.list)
+	g.Patch("/:id", h.update)
+}
+
+func (h *AnimationAdminHandler) list(c fiber.Ctx) error {
+	out, err := h.svc.AdminListAnimations(c.Context())
+	if err != nil {
+		return err
+	}
+	return response.OK(c, out)
+}
+
+func (h *AnimationAdminHandler) update(c fiber.Ctx) error {
+	var in AnimationUpdateInput
+	if err := c.Bind().Body(&in); err != nil {
+		return err
+	}
+	out, err := h.svc.AdminUpdateAnimation(c.Context(), c.Params("id"), in)
+	if err != nil {
+		return err
+	}
+	return response.OK(c, out)
 }

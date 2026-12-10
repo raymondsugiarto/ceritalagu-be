@@ -85,7 +85,7 @@ func TestRoutes_CreateThenSetPassCodeNeverEchoesCode(t *testing.T) {
 		t.Fatalf("create body: %v", err)
 	}
 
-	r = do(t, app, http.MethodPut, "/api/v1/gifts/"+created.Data.ID+"/pass-code", `{"pass_code":"ab2c3"}`, customer())
+	r = do(t, app, http.MethodPut, "/api/v1/gifts/"+created.Data.ID+"/pass-code", `{"pass_code":"ab2c3","animation_code":"gift_box"}`, customer())
 	body := bodyOf(t, r)
 	if r.StatusCode != http.StatusOK || strings.Contains(body, "AB2C3") || strings.Contains(body, "$2a$") {
 		t.Fatalf("PUT pass-code: %d leaked or failed: %s", r.StatusCode, body)

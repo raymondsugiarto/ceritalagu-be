@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -27,12 +28,13 @@ type SongReader interface {
 
 // Service runs the buyer's gift management and the recipient's open, access and playback.
 type Service struct {
-	repo     Repository
-	songs    SongReader
-	signer   *CookieSigner
-	now      func() time.Time
-	newID    func() string
-	newToken func() string
+	repo       Repository
+	animations Animations
+	songs      SongReader
+	signer     *CookieSigner
+	now        func() time.Time
+	newID      func() string
+	newToken   func() string
 }
 
 // NewService builds the service. signer issues and checks recipient cookies.
@@ -42,6 +44,12 @@ func NewService(repo Repository, songs SongReader, signer *CookieSigner) *Servic
 		newID:    uuid.NewString,
 		newToken: randomToken,
 	}
+}
+
+// WithAnimations sets the animation master list. SetPassCode, ListAnimations and the admin methods need it.
+func (s *Service) WithAnimations(a Animations) *Service {
+	s.animations = a
+	return s
 }
 
 // randomToken returns 32 random bytes, URL-safe (43 characters).
@@ -82,7 +90,9 @@ func (s *Service) Create(ctx context.Context, userID, songID string) (GiftOutput
 
 // SetPassCode sets or changes the pass code of one of the buyer's active gifts. It bumps the pass code
 // version, so recipients who opened it under the old code must enter the new one.
-func (s *Service) SetPassCode(ctx context.Context, userID, giftID, raw string) (GiftOutput, error) {
+// SetPassCode sets the pass code and the opening animation of one of the buyer's active gifts. The
+// animation must be one the master list has as active.
+func (s *Service) SetPassCode(ctx context.Context, userID, giftID, raw, animationCode string) (GiftOutput, error) {
 	g, err := s.ownedGift(ctx, userID, giftID)
 	if err != nil {
 		return GiftOutput{}, err
@@ -94,12 +104,17 @@ func (s *Service) SetPassCode(ctx context.Context, userID, giftID, raw string) (
 	if !ValidPassCode(code) {
 		return GiftOutput{}, apperror.BadRequest("Kode harus 5 karakter huruf atau angka (tanpa 0, O, 1, I).")
 	}
+	anim, err := s.activeAnimation(ctx, animationCode)
+	if err != nil {
+		return GiftOutput{}, err
+	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(code), passCodeCost)
 	if err != nil {
 		return GiftOutput{}, apperror.Internal(err)
 	}
 	now := s.now()
 	g.PassCodeHash = string(hash)
+	g.AnimationCode = anim.Code
 	g.PassCodeVersion++
 	g.FailedAttempts = 0
 	g.LockedUntil = nil
@@ -216,7 +231,7 @@ func (s *Service) Song(ctx context.Context, g Gift) (SongOutput, error) {
 	if err != nil {
 		return SongOutput{}, err
 	}
-	return SongOutput{Title: sg.Title, Lyrics: sg.Lyrics, DurationSec: sg.DurationSec}, nil
+	return SongOutput{Title: sg.Title, Lyrics: sg.Lyrics, DurationSec: sg.DurationSec, AnimationCode: g.AnimationCode}, nil
 }
 
 // Audio returns the gifted song's full audio and its title. Call only after Authenticate.
@@ -272,5 +287,94 @@ func findPurchase(paid []PurchasedSong, songID string) (PurchasedSong, bool) {
 
 func toOutput(g Gift) GiftOutput {
 	return GiftOutput{ID: g.ID, SongID: g.SongID, Token: g.Token, LinkPath: "/gift/" + g.Token,
-		Status: g.Status, HasPassCode: g.PassCodeHash != "", OpenedCount: g.OpenedCount, LastOpenedAt: g.LastOpenedAt}
+		Status: g.Status, HasPassCode: g.PassCodeHash != "", AnimationCode: g.AnimationCode,
+		OpenedCount: g.OpenedCount, LastOpenedAt: g.LastOpenedAt}
+}
+
+// activeAnimation resolves the animation a buyer chose. Inactive or unknown codes are rejected.
+func (s *Service) activeAnimation(ctx context.Context, code string) (Animation, error) {
+	a, err := s.animations.AnimationByCode(ctx, code)
+	if errors.Is(err, ErrAnimationNotFound) || (err == nil && !a.IsActive) {
+		return Animation{}, apperror.BadRequest("Pilih animasi kado yang tersedia.")
+	}
+	if err != nil {
+		return Animation{}, apperror.Internal(err)
+	}
+	return a, nil
+}
+
+// ListAnimations returns the animations a buyer can choose, in display order.
+func (s *Service) ListAnimations(ctx context.Context) ([]AnimationOutput, error) {
+	rows, err := s.animations.ListAnimations(ctx, true)
+	if err != nil {
+		return nil, apperror.Internal(err)
+	}
+	return toAnimationOutputs(rows), nil
+}
+
+// AdminListAnimations returns every animation, including inactive ones.
+func (s *Service) AdminListAnimations(ctx context.Context) ([]AnimationOutput, error) {
+	rows, err := s.animations.ListAnimations(ctx, false)
+	if err != nil {
+		return nil, apperror.Internal(err)
+	}
+	return toAnimationOutputs(rows), nil
+}
+
+// AdminUpdateAnimation changes the name, order or active flag of one animation.
+func (s *Service) AdminUpdateAnimation(ctx context.Context, id string, in AnimationUpdateInput) (AnimationOutput, error) {
+	a, err := s.animations.AnimationByID(ctx, id)
+	if errors.Is(err, ErrAnimationNotFound) {
+		return AnimationOutput{}, apperror.NotFound("Animasi kado tidak ditemukan.")
+	}
+	if err != nil {
+		return AnimationOutput{}, apperror.Internal(err)
+	}
+	if in.Name != nil {
+		if n := strings.TrimSpace(*in.Name); n != "" {
+			a.Name = n
+		}
+	}
+	if in.SortOrder != nil {
+		a.SortOrder = *in.SortOrder
+	}
+	if in.IsActive != nil {
+		a.IsActive = *in.IsActive
+	}
+	if err := s.animations.UpdateAnimation(ctx, a); err != nil {
+		return AnimationOutput{}, apperror.Internal(err)
+	}
+	return toAnimationOutput(a), nil
+}
+
+// ImportDefaultAnimations adds the starter animations whose code does not exist yet. It never
+// overwrites a row, so admin edits and archived codes are kept.
+func (s *Service) ImportDefaultAnimations(ctx context.Context) (int, error) {
+	added := 0
+	for _, d := range DefaultAnimations() {
+		_, err := s.animations.AnimationByCode(ctx, d.Code)
+		if err == nil {
+			continue
+		}
+		if !errors.Is(err, ErrAnimationNotFound) {
+			return added, err
+		}
+		if err := s.animations.CreateAnimation(ctx, d); err != nil {
+			return added, err
+		}
+		added++
+	}
+	return added, nil
+}
+
+func toAnimationOutput(a Animation) AnimationOutput {
+	return AnimationOutput{ID: a.ID, Code: a.Code, Name: a.Name, SortOrder: a.SortOrder, IsActive: a.IsActive}
+}
+
+func toAnimationOutputs(rows []Animation) []AnimationOutput {
+	out := make([]AnimationOutput, 0, len(rows))
+	for _, a := range rows {
+		out = append(out, toAnimationOutput(a))
+	}
+	return out
 }

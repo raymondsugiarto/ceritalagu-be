@@ -103,11 +103,12 @@ func (f fakeSongs) GiftAudio(ctx context.Context, id string) ([]byte, song.Song,
 }
 
 type fixture struct {
-	repo  *fakeRepo
-	svc   *Service
-	now   time.Time
-	buyer string
-	song  string
+	repo       *fakeRepo
+	animations *fakeAnimations
+	svc        *Service
+	now        time.Time
+	buyer      string
+	song       string
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -116,9 +117,62 @@ func newFixture(t *testing.T) *fixture {
 	f.repo.paid[f.buyer] = []PurchasedSong{{SongID: f.song, Title: "Untuk Nadia", PaymentOrderID: "order-1", PaidAt: f.now}}
 	songs := fakeSongs{songs: map[string]song.Song{f.song: {ID: f.song, Title: "Untuk Nadia", Lyrics: "[Bridge]\ntiga", IsUnlocked: true}}}
 	signer := NewCookieSigner("master", AccessTTL)
-	f.svc = NewService(f.repo, songs, signer)
+	f.animations = newFakeAnimations()
+	f.svc = NewService(f.repo, songs, signer).WithAnimations(f.animations)
 	f.svc.now = func() time.Time { return f.now }
 	return f
+}
+
+// fakeAnimations is an in-memory animation master list with the three starter animations.
+type fakeAnimations struct{ rows map[string]Animation }
+
+func newFakeAnimations() *fakeAnimations {
+	f := &fakeAnimations{rows: map[string]Animation{}}
+	for _, a := range DefaultAnimations() {
+		a.ID = "anim-" + a.Code
+		f.rows[a.Code] = a
+	}
+	return f
+}
+
+func (f *fakeAnimations) ListAnimations(_ context.Context, activeOnly bool) ([]Animation, error) {
+	var out []Animation
+	for _, a := range f.rows {
+		if !activeOnly || a.IsActive {
+			out = append(out, a)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeAnimations) AnimationByCode(_ context.Context, code string) (Animation, error) {
+	a, ok := f.rows[code]
+	if !ok {
+		return Animation{}, ErrAnimationNotFound
+	}
+	return a, nil
+}
+
+func (f *fakeAnimations) AnimationByID(_ context.Context, id string) (Animation, error) {
+	for _, a := range f.rows {
+		if a.ID == id {
+			return a, nil
+		}
+	}
+	return Animation{}, ErrAnimationNotFound
+}
+
+func (f *fakeAnimations) CreateAnimation(_ context.Context, a Animation) error {
+	f.rows[a.Code] = a
+	return nil
+}
+
+func (f *fakeAnimations) UpdateAnimation(_ context.Context, a Animation) error {
+	if _, ok := f.rows[a.Code]; !ok {
+		return ErrAnimationNotFound
+	}
+	f.rows[a.Code] = a
+	return nil
 }
 
 // makeGift creates a gift for the fixture's buyer and song with the given pass code.
@@ -129,7 +183,7 @@ func (f *fixture) makeGift(t *testing.T, code string) GiftOutput {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err = f.svc.SetPassCode(ctx, f.buyer, out.ID, code)
+	out, err = f.svc.SetPassCode(ctx, f.buyer, out.ID, code, "envelope")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +227,7 @@ func TestSetPassCode_RejectsInvalid(t *testing.T) {
 	f := newFixture(t)
 	out, _ := f.svc.Create(context.Background(), f.buyer, f.song)
 	for _, bad := range []string{"AB0C3", "ABCD", "ABCDEF", "AB C3"} {
-		if _, err := f.svc.SetPassCode(context.Background(), f.buyer, out.ID, bad); status(err) != http.StatusBadRequest {
+		if _, err := f.svc.SetPassCode(context.Background(), f.buyer, out.ID, bad, "envelope"); status(err) != http.StatusBadRequest {
 			t.Errorf("SetPassCode(%q): want 400, got %v", bad, err)
 		}
 	}
@@ -238,7 +292,7 @@ func TestAuthenticate_RejectsOldPassCodeVersion(t *testing.T) {
 	if _, err := f.svc.Authenticate(ctx, out.Token, tok); err != nil {
 		t.Fatalf("valid cookie rejected: %v", err)
 	}
-	if _, err := f.svc.SetPassCode(ctx, f.buyer, out.ID, "QW7ER"); err != nil {
+	if _, err := f.svc.SetPassCode(ctx, f.buyer, out.ID, "QW7ER", "envelope"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.svc.Authenticate(ctx, out.Token, tok); status(err) != http.StatusUnauthorized {
@@ -312,5 +366,72 @@ func TestRecipientSongAndAudio(t *testing.T) {
 	data, title, err := f.svc.Audio(ctx, g)
 	if err != nil || string(data) != "MP3" || title != "Untuk Nadia" {
 		t.Fatalf("Audio = %q %q %v", data, title, err)
+	}
+}
+
+func TestSetPassCode_RejectsUnknownOrInactiveAnimation(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	out, err := f.svc.Create(ctx, f.buyer, f.song)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"", "dragon", "envelope-x"} {
+		if _, err := f.svc.SetPassCode(ctx, f.buyer, out.ID, "ab2c3", bad); status(err) != http.StatusBadRequest {
+			t.Errorf("animation %q: want 400, got %v", bad, err)
+		}
+	}
+	f.animations.rows["gift_box"] = Animation{ID: "x", Code: "gift_box", Name: "Kotak Kado", IsActive: false}
+	if _, err := f.svc.SetPassCode(ctx, f.buyer, out.ID, "ab2c3", "gift_box"); status(err) != http.StatusBadRequest {
+		t.Fatalf("inactive animation should be rejected, got %v", err)
+	}
+}
+
+// The recipient sees the animation the buyer chose, and keeps it when the master list later deactivates it.
+func TestSong_CarriesChosenAnimationEvenAfterDeactivation(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	out := f.makeGift(t, "ab2c3") // chooses "envelope"
+	g, _ := f.repo.GetByID(ctx, out.ID)
+
+	sg, err := f.svc.Song(ctx, g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sg.AnimationCode != "envelope" {
+		t.Fatalf("AnimationCode = %q, want envelope", sg.AnimationCode)
+	}
+
+	a := f.animations.rows["envelope"]
+	a.IsActive = false
+	f.animations.rows["envelope"] = a
+	sg, err = f.svc.Song(ctx, g)
+	if err != nil || sg.AnimationCode != "envelope" {
+		t.Fatalf("after deactivation: %+v, %v", sg, err)
+	}
+}
+
+func TestAdminListAndImport_KeepsEditsAndAddsMissing(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	list, err := f.svc.ListAnimations(ctx)
+	if err != nil || len(list) != 3 {
+		t.Fatalf("buyer list = %d items, %v", len(list), err)
+	}
+
+	name := "Kado Spesial"
+	if _, err := f.svc.AdminUpdateAnimation(ctx, "anim-envelope", AnimationUpdateInput{Name: &name}); status(err) != 0 {
+		t.Fatalf("update: %v", err)
+	}
+	if _, err := f.svc.AdminUpdateAnimation(ctx, "missing", AnimationUpdateInput{Name: &name}); status(err) != http.StatusNotFound {
+		t.Fatalf("update unknown: want 404, got %v", err)
+	}
+
+	added, err := f.svc.ImportDefaultAnimations(ctx)
+	if err != nil || added != 0 {
+		t.Fatalf("import over existing rows: added %d, %v", added, err)
+	}
+	if f.animations.rows["envelope"].Name != "Kado Spesial" {
+		t.Fatal("import must not overwrite an admin edit")
 	}
 }

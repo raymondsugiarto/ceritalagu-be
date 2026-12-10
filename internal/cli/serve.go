@@ -184,7 +184,8 @@ func serve(ctx context.Context) error {
 
 	// Send as a gift: the buyer's gift API and the recipient's open/lyrics/audio routes. The buyer routes
 	// use the customer session cookie (auth.CookieName), checked against the auth service.
-	giftSvc := gift.NewService(gift.NewGormRepository(gdb), songSvc, gift.NewCookieSigner(cfg.Security.MasterKey, gift.AccessTTL))
+	giftSvc := gift.NewService(gift.NewGormRepository(gdb), songSvc, gift.NewCookieSigner(cfg.Security.MasterKey, gift.AccessTTL)).
+		WithAnimations(gift.NewGormRepository(gdb))
 	customerGuard := gift.CustomerGuard(auth.CookieName, func(ctx context.Context, cookie string) (string, error) {
 		u, err := authSvc.Authenticate(ctx, cookie)
 		return u.ID, err
@@ -196,6 +197,7 @@ func serve(ctx context.Context) error {
 		song.NewHandler(songSvc),
 		payment.NewHandler(paymentSvc),
 		gift.NewHandler(giftSvc, customerGuard, cfg.Security.CookieSecure),
+		gift.NewAnimationAdminHandler(giftSvc, guard.Require(admin.RoleSuperAdmin)),
 		contact.NewHandler(contact.NewService(mailer, cfg.Mail.ContactInbox(), log)),
 		song.NewAdminHandler(song.NewAdminService(song.NewGormRepository(gdb)), guard.Require(admin.RoleSuperAdmin)),
 		song.NewAdminSongHandler(song.NewAdminSongService(song.NewGormRepository(gdb), store), guard.Require(admin.RoleSuperAdmin)),
