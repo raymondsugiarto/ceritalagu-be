@@ -325,3 +325,32 @@ func rootOf(j Job) string {
 	}
 	return j.ID
 }
+
+// GiftSong returns a song for a gift recipient. The gift module has already checked the recipient's
+// link and pass code, so this does not check the visitor. Full lyrics are returned by the caller.
+func (s *Service) GiftSong(ctx context.Context, id string) (Song, error) {
+	sg, err := s.repo.GetSong(ctx, id)
+	if errors.Is(err, ErrSongNotFound) {
+		return Song{}, apperror.NotFound("song not found")
+	}
+	if err != nil {
+		return Song{}, apperror.Internal(err)
+	}
+	return sg, nil
+}
+
+// GiftAudio returns the full song for a gift recipient. Only an unlocked (bought) song is served.
+func (s *Service) GiftAudio(ctx context.Context, id string) ([]byte, Song, error) {
+	sg, err := s.GiftSong(ctx, id)
+	if err != nil {
+		return nil, Song{}, err
+	}
+	if !sg.IsUnlocked {
+		return nil, Song{}, apperror.Forbidden("Lagu lengkap tersedia setelah pembayaran.").WithReason(apperror.ReasonFullSongLocked)
+	}
+	data, err := s.audio.Get(ctx, sg.FullAudioKey)
+	if err != nil {
+		return nil, Song{}, apperror.Internal(err)
+	}
+	return data, sg, nil
+}

@@ -32,6 +32,7 @@ import (
 	"github.com/yourorg/music-api/internal/module/auth"
 	"github.com/yourorg/music-api/internal/module/contact"
 	"github.com/yourorg/music-api/internal/module/generation"
+	"github.com/yourorg/music-api/internal/module/gift"
 	"github.com/yourorg/music-api/internal/module/guest"
 	"github.com/yourorg/music-api/internal/module/masterdata"
 	"github.com/yourorg/music-api/internal/module/notification"
@@ -180,11 +181,20 @@ func serve(ctx context.Context) error {
 	adminEmailSvc := notification.NewAdminService(song.NewGormRepository(gdb), songReadySvc, receiptSvc,
 		payment.PaidOrders{Repo: payment.NewGormRepository(gdb)}, audit.NewGormRecorder(gdb), log)
 
+	// Send as a gift: the buyer's gift API and the recipient's open/lyrics/audio routes. The buyer routes
+	// use the customer session cookie (auth.CookieName), checked against the auth service.
+	giftSvc := gift.NewService(gift.NewGormRepository(gdb), songSvc, gift.NewCookieSigner(cfg.Security.MasterKey, gift.AccessTTL))
+	customerGuard := gift.CustomerGuard(auth.CookieName, func(ctx context.Context, cookie string) (string, error) {
+		u, err := authSvc.Authenticate(ctx, cookie)
+		return u.ID, err
+	})
+
 	srv := app.New(cfg, log, app.NewHealth(database.NewChecker(gdb), newRedisChecker(cfg.Redis)),
 		guest.NewMiddleware(cfg.Security.IPHashSalt, cfg.Security.CookieSecure), // first: every route below needs the visitor
 		questionnaire.NewHandler(questionnaireSvc),
 		song.NewHandler(songSvc),
 		payment.NewHandler(paymentSvc),
+		gift.NewHandler(giftSvc, customerGuard, cfg.Security.CookieSecure),
 		contact.NewHandler(contact.NewService(mailer, cfg.Mail.ContactInbox(), log)),
 		song.NewAdminHandler(song.NewAdminService(song.NewGormRepository(gdb)), guard.Require(admin.RoleSuperAdmin)),
 		song.NewAdminSongHandler(song.NewAdminSongService(song.NewGormRepository(gdb), store), guard.Require(admin.RoleSuperAdmin)),
