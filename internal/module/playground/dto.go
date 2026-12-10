@@ -36,6 +36,9 @@ type SongOutput struct {
 	ShowOnLanding bool      `json:"show_on_landing"`
 	LandingOrder  int       `json:"landing_order"`
 	CreatedAt     time.Time `json:"created_at"`
+	// Assigned fields are for the admin list only; the public samples never carry them.
+	AssignedUserEmail string     `json:"assigned_user_email,omitempty"`
+	AssignedAt        *time.Time `json:"assigned_at,omitempty"`
 }
 
 // SampleOutput is a public landing-page sample (no provider details).
@@ -54,6 +57,7 @@ func toSongOutput(s Song) SongOutput {
 		AudioURL: "/api/v1/admin/playground-songs/" + s.ID + "/audio", Format: s.Format,
 		DurationSec: s.DurationSec, SizeBytes: s.SizeBytes, Provider: s.Provider, Model: s.Model,
 		ShowOnLanding: s.ShowOnLanding, LandingOrder: s.LandingOrder, CreatedAt: s.CreatedAt,
+		AssignedUserEmail: s.AssignedUserEmail, AssignedAt: s.AssignedAt,
 	}
 }
 

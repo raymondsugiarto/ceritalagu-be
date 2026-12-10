@@ -34,6 +34,9 @@ type model struct {
 	ShowOnLanding    bool       `gorm:"column:show_on_landing"`
 	LandingOrder     int        `gorm:"column:landing_order"`
 	CreatedByAdminID string     `gorm:"column:created_by_admin_id"`
+	AssignedUserID   string     `gorm:"column:assigned_user_id"`
+	AssignedSongID   string     `gorm:"column:assigned_song_id"`
+	AssignedAt       *time.Time `gorm:"column:assigned_at"`
 	CreatedAt        time.Time  `gorm:"column:created_at"`
 	UpdatedAt        time.Time  `gorm:"column:updated_at"`
 	DeletedAt        *time.Time `gorm:"column:deleted_at"`
@@ -95,6 +98,9 @@ func (r *GormRepository) List(ctx context.Context, p ListParams) ([]Song, int64,
 	for _, m := range rows {
 		out = append(out, m.toSong())
 	}
+	if err := r.fillAssignedEmails(ctx, out); err != nil {
+		return nil, 0, err
+	}
 	return out, total, nil
 }
 
@@ -125,12 +131,54 @@ func (r *GormRepository) Archive(ctx context.Context, id string, at time.Time) e
 	return nil
 }
 
+// ClaimForUser gives the sample to userID and records the song made for it. It returns false, and
+// changes nothing, when the sample already has a customer. The conditional UPDATE is the lock: two
+// admins assigning at once cannot both win.
+func (r *GormRepository) ClaimForUser(ctx context.Context, id, userID, songID string, at time.Time) (bool, error) {
+	res := r.live(ctx).Where("id = ? AND COALESCE(assigned_user_id, '') = ''", id).Updates(map[string]any{
+		"assigned_user_id": userID, "assigned_song_id": songID, "assigned_at": at, "updated_at": at,
+	})
+	if res.Error != nil {
+		return false, fmt.Errorf("claim playground_song %s: %w", id, res.Error)
+	}
+	return res.RowsAffected == 1, nil
+}
+
+// fillAssignedEmails looks up the email of each assigned customer in one query.
+func (r *GormRepository) fillAssignedEmails(ctx context.Context, songs []Song) error {
+	ids := make([]string, 0, len(songs))
+	for _, s := range songs {
+		if s.AssignedUserID != "" {
+			ids = append(ids, s.AssignedUserID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	var rows []struct {
+		ID    string `gorm:"column:id"`
+		Email string `gorm:"column:email"`
+	}
+	if err := r.db.WithContext(ctx).Table(`"user"`).Select("id, email").Where("id IN ?", ids).Scan(&rows).Error; err != nil {
+		return fmt.Errorf("select assigned user emails: %w", err)
+	}
+	emails := make(map[string]string, len(rows))
+	for _, row := range rows {
+		emails[row.ID] = row.Email
+	}
+	for i := range songs {
+		songs[i].AssignedUserEmail = emails[songs[i].AssignedUserID]
+	}
+	return nil
+}
+
 func (m model) toSong() Song {
 	return Song{
 		ID: m.ID, Title: m.Title, Caption: m.Caption, Lyrics: m.Lyrics, StylePrompt: m.StylePrompt,
 		AudioKey: m.AudioKey, Format: m.Format, DurationSec: m.DurationSec, SizeBytes: m.SizeBytes,
 		Provider: m.Provider, Model: m.Model, ShowOnLanding: m.ShowOnLanding, LandingOrder: m.LandingOrder,
-		CreatedByAdminID: m.CreatedByAdminID, CreatedAt: m.CreatedAt, UpdatedAt: m.UpdatedAt,
+		CreatedByAdminID: m.CreatedByAdminID, AssignedUserID: m.AssignedUserID, AssignedSongID: m.AssignedSongID,
+		AssignedAt: m.AssignedAt, CreatedAt: m.CreatedAt, UpdatedAt: m.UpdatedAt,
 	}
 }
 
