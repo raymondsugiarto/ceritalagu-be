@@ -15,7 +15,8 @@ func TestQuotePercent(t *testing.T) {
 	}{
 		{"ten percent", 10, 4900, 44100},
 		{"rounds down", 33, 16170, 32830},
-		{"clamped to minimum payable", 100, 39000, 10000},
+		{"clamped to minimum payable", 95, 39000, 10000},
+		{"full voucher is free", 100, 49000, 0},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

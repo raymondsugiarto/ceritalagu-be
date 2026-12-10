@@ -20,8 +20,14 @@ type Song struct {
 	ShowOnLanding    bool
 	LandingOrder     int
 	CreatedByAdminID string
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
+	// AssignedUserID is set once the sample is given to one customer (as a paid, free song). The same
+	// sample is never given to a second customer.
+	AssignedUserID    string
+	AssignedSongID    string
+	AssignedAt        *time.Time
+	AssignedUserEmail string // read model for the admin list only; empty until a user is assigned
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
 }
 
 // SaveInput is what the prompt playground hands over after a successful music run.
