@@ -152,8 +152,11 @@ func TestQuoteClampsToMinPayable(t *testing.T) {
 	if d, tot := Quote(p, &Voucher{DiscountAmount: 10000}); d != 10000 || tot != 39000 {
 		t.Fatalf("10k voucher: %d %d", d, tot)
 	}
-	if d, tot := Quote(p, &Voucher{DiscountAmount: 49000}); d != 39000 || tot != 10000 {
-		t.Fatalf("49k voucher: %d %d", d, tot)
+	if d, tot := Quote(p, &Voucher{DiscountAmount: 40000}); d != 39000 || tot != 10000 {
+		t.Fatalf("40k voucher clamps to minimum: %d %d", d, tot)
+	}
+	if d, tot := Quote(p, &Voucher{DiscountAmount: 49000}); d != 49000 || tot != 0 {
+		t.Fatalf("49k voucher covers the price, so it is free: %d %d", d, tot)
 	}
 }
 

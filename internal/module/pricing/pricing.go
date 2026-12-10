@@ -80,8 +80,9 @@ type Promo struct {
 	ExpiresAt      time.Time
 }
 
-// Quote applies v (may be nil) to p: the discount actually given and the total to charge. The total
-// never drops below p.MinPayable, so a large voucher is cut down rather than making the song free.
+// Quote applies v (may be nil) to p: the discount actually given and the total to charge. A voucher
+// that covers the whole price makes the total 0 (free). Any other total never drops below p.MinPayable,
+// because DOKU cannot charge a small amount, so a partial discount is cut down rather than made free.
 func Quote(p Prices, v *Voucher) (discount, total int64) {
 	total = p.Sale
 	if v != nil {
@@ -89,7 +90,11 @@ func Quote(p Prices, v *Voucher) (discount, total int64) {
 		if v.DiscountPercent > 0 {
 			off = p.Sale * int64(v.DiscountPercent) / 100 // rounded down to whole IDR
 		}
-		total = max(p.Sale-off, min(p.MinPayable, p.Sale))
+		if off >= p.Sale {
+			total = 0 // the voucher covers the whole price: the order is free and settled without DOKU
+		} else {
+			total = max(p.Sale-off, min(p.MinPayable, p.Sale))
+		}
 	}
 	return p.Sale - total, total
 }

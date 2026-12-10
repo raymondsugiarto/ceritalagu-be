@@ -376,14 +376,22 @@ func TestCheckoutWithVoucherDiscounts(t *testing.T) {
 	}
 }
 
-func TestCheckoutVoucherClampedToMin(t *testing.T) {
+// A voucher that covers the whole price makes the order free: it is paid at once and DOKU is never called.
+func TestCheckoutFullVoucherIsFreeAndSkipsDoku(t *testing.T) {
 	f := newFixture(t)
 	co, err := f.svc.Checkout(context.Background(), f.v, "s1", "GEDE")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if o := f.repo.m[co.OrderID]; o.Amount != 10000 || o.VoucherDiscount != 39000 {
+	o := f.repo.m[co.OrderID]
+	if o.Amount != 0 || o.VoucherDiscount != 49000 {
 		t.Fatalf("order = %+v", o)
+	}
+	if o.Status != StatusPaid || o.PaymentMethod != "FREE" || o.PaidAt == nil {
+		t.Fatalf("free order should be paid at once, got status %q method %q", o.Status, o.PaymentMethod)
+	}
+	if f.gw.created != 0 {
+		t.Fatalf("DOKU was called %d times for a free order", f.gw.created)
 	}
 }
 
