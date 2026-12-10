@@ -20,6 +20,7 @@ var errInvalidToken = errors.New("invalid token")
 const (
 	kindSession = "session"
 	kindSetup   = "setup"
+	kindReset   = "reset"
 )
 
 // Keys derives every secret this module needs from the master key with fixed labels, so the API key

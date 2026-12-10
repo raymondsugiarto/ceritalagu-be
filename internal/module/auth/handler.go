@@ -124,3 +124,38 @@ func perIP(name string, limit int) fiber.Handler {
 		},
 	})
 }
+
+func (h *Handler) forgotPassword(c fiber.Ctx) error {
+	var in EmailInput
+	if err := c.Bind().Body(&in); err != nil {
+		return err
+	}
+	out, err := h.svc.RequestPasswordReset(c.Context(), in.Email)
+	if err != nil {
+		return err
+	}
+	return response.OK(c, out)
+}
+
+func (h *Handler) verifyReset(c fiber.Ctx) error {
+	var in VerifyResetInput
+	if err := c.Bind().Body(&in); err != nil {
+		return err
+	}
+	out, err := h.svc.VerifyPasswordReset(c.Context(), in)
+	if err != nil {
+		return err
+	}
+	return response.OK(c, out)
+}
+
+func (h *Handler) resetPassword(c fiber.Ctx) error {
+	var in ResetPasswordInput
+	if err := c.Bind().Body(&in); err != nil {
+		return err
+	}
+	if err := h.svc.ResetPassword(c.Context(), in); err != nil {
+		return err
+	}
+	return response.Message(c, "password reset")
+}

@@ -56,3 +56,21 @@ type CustomerOutput struct {
 func toCustomerOutput(u user.User) CustomerOutput {
 	return CustomerOutput{ID: u.ID, Name: u.Name, Email: u.Email, Phone: u.Phone, Status: string(u.Status)}
 }
+
+// VerifyResetInput is the body of POST /auth/password/forgot/verify.
+type VerifyResetInput struct {
+	Email string `json:"email" validate:"required,email,max=254"`
+	Code  string `json:"code"  validate:"required,len=6,numeric"`
+}
+
+// ResetPasswordInput is the body of POST /auth/password/reset.
+type ResetPasswordInput struct {
+	ResetToken string `json:"reset_token" validate:"required,max=500"`
+	Password   string `json:"password"    validate:"required,max=200"` // length rules (Indonesian message) in checkPassword
+}
+
+// ResetVerifiedOutput carries the token that allows choosing a new password.
+type ResetVerifiedOutput struct {
+	ResetToken   string `json:"reset_token"`
+	ExpiresInSec int    `json:"expires_in_sec"`
+}

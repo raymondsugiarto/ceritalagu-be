@@ -196,3 +196,93 @@ func TestShortPasswordRejected(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// setPassword signs ana up with the first-login flow and returns her password session token.
+func setPassword(t *testing.T, f *fixture, email, password string) string {
+	t.Helper()
+	ctx := context.Background()
+	v := guest.Visitor{SessionID: "g-reset"}
+	if _, err := f.svc.RequestOTP(ctx, email); err != nil {
+		t.Fatal(err)
+	}
+	ver, err := f.svc.VerifyOTP(ctx, VerifyOTPInput{Email: email, Code: "123456"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, token, err := f.svc.SetPassword(ctx, v, SetPasswordInput{SetupToken: ver.SetupToken, Password: password})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return token
+}
+
+func TestForgotPasswordResetRevokesOldSessions(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	f.addUser(t, "ana@example.com", user.StatusDraft)
+	oldToken := setPassword(t, f, "ana@example.com", "kata-sandi-lama")
+
+	if _, err := f.svc.RequestPasswordReset(ctx, " Ana@Example.com "); err != nil {
+		t.Fatal(err)
+	}
+	last := f.mailer.sent[len(f.mailer.sent)-1]
+	if last.To != "ana@example.com" || !strings.Contains(last.Text, "123456") {
+		t.Fatalf("reset mail not sent with the code: %+v", last)
+	}
+	if _, err := f.svc.VerifyPasswordReset(ctx, VerifyResetInput{Email: "ana@example.com", Code: "000000"}); code(t, err) != apperror.CodeValidation {
+		t.Fatalf("wrong reset code err = %v", err)
+	}
+	ver, err := f.svc.VerifyPasswordReset(ctx, VerifyResetInput{Email: "ana@example.com", Code: "123456"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.ResetPassword(ctx, ResetPasswordInput{ResetToken: ver.ResetToken, Password: "pendek"}); err == nil {
+		t.Fatal("short password accepted")
+	}
+	if err := f.svc.ResetPassword(ctx, ResetPasswordInput{ResetToken: ver.ResetToken, Password: "kata-sandi-baru"}); err != nil {
+		t.Fatal(err)
+	}
+	// The reset token works once.
+	if err := f.svc.ResetPassword(ctx, ResetPasswordInput{ResetToken: ver.ResetToken, Password: "kata-sandi-lagi"}); code(t, err) != apperror.CodeUnauthorized {
+		t.Fatalf("reused reset token err = %v", err)
+	}
+	// Sessions from the old password no longer work.
+	if _, err := f.svc.Authenticate(ctx, oldToken); err == nil {
+		t.Fatal("old session still accepted after reset")
+	}
+	v := guest.Visitor{SessionID: "g-reset"}
+	if _, _, err := f.svc.Login(ctx, v, LoginInput{Email: "ana@example.com", Password: "kata-sandi-lama"}); err == nil {
+		t.Fatal("old password still accepted")
+	}
+	if _, _, err := f.svc.Login(ctx, v, LoginInput{Email: "ana@example.com", Password: "kata-sandi-baru"}); err != nil {
+		t.Fatalf("new password rejected: %v", err)
+	}
+}
+
+func TestForgotPasswordDoesNotRevealAccounts(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	f.addUser(t, "ana@example.com", user.StatusDraft)
+	f.addUser(t, "budi@example.com", user.StatusDraft)
+	f.addUser(t, "cici@example.com", user.StatusDraft) // no password yet
+	setPassword(t, f, "budi@example.com", "kata-sandi-budi")
+	budi, _ := f.users.GetByEmail(ctx, "budi@example.com")
+	budi.Status = user.StatusSuspended
+	if err := f.users.Update(ctx, budi); err != nil {
+		t.Fatal(err)
+	}
+	before := len(f.mailer.sent)
+
+	for _, email := range []string{"tidak@ada.com", "cici@example.com", "budi@example.com"} {
+		out, err := f.svc.RequestPasswordReset(ctx, email)
+		if err != nil {
+			t.Fatalf("%s: %v", email, err)
+		}
+		if out.Email != email || out.ExpiresInSec == 0 {
+			t.Fatalf("%s: generic reply wrong: %+v", email, out)
+		}
+	}
+	if len(f.mailer.sent) != before {
+		t.Fatalf("mail sent for accounts that cannot reset: %d new", len(f.mailer.sent)-before)
+	}
+}
