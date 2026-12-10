@@ -31,6 +31,8 @@ type Repository interface {
 	AddOTPAttempt(ctx context.Context, id string, at time.Time) (int, error)
 	// ConsumeOTP marks the code used; ErrAlreadyUsed if another request used it first.
 	ConsumeOTP(ctx context.Context, id string, at time.Time) error
+	// UpdatePasswordHash replaces the password of the user's credential. ErrNotFound if there is none.
+	UpdatePasswordHash(ctx context.Context, userID, hash string, at time.Time) error
 }
 
 // ---- PostgreSQL ----
@@ -88,6 +90,20 @@ func (r *GormRepository) CredentialByUserID(ctx context.Context, userID string) 
 }
 
 // CreateCredential locks the user row so two parallel "set password" calls cannot both insert.
+// UpdatePasswordHash replaces the password hash of the user's live credential.
+func (r *GormRepository) UpdatePasswordHash(ctx context.Context, userID, hash string, at time.Time) error {
+	res := r.db.WithContext(ctx).Model(&credentialModel{}).
+		Where("user_id = ? AND deleted_at IS NULL", userID).
+		Updates(map[string]any{"password_hash": hash, "password_set_at": at, "updated_at": at})
+	if res.Error != nil {
+		return fmt.Errorf("update user_credential: %w", res.Error)
+	}
+	if res.RowsAffected == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (r *GormRepository) CreateCredential(ctx context.Context, c Credential) error {
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Exec(`SELECT id FROM "user" WHERE id = ? FOR UPDATE`, c.UserID).Error; err != nil {
@@ -185,6 +201,19 @@ func (r *MemoryRepository) CredentialByUserID(_ context.Context, userID string) 
 		}
 	}
 	return Credential{}, ErrNotFound
+}
+
+// UpdatePasswordHash implements Repository.
+func (r *MemoryRepository) UpdatePasswordHash(_ context.Context, userID, hash string, at time.Time) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := range r.creds {
+		if r.creds[i].UserID == userID {
+			r.creds[i].PasswordHash, r.creds[i].PasswordSetAt, r.creds[i].UpdatedAt = hash, at, at
+			return nil
+		}
+	}
+	return ErrNotFound
 }
 
 // CreateCredential implements Repository.

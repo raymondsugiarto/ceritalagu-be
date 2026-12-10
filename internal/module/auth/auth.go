@@ -28,6 +28,9 @@ type Credential struct {
 // PurposeLogin is the only OTP purpose today.
 const PurposeLogin = "login"
 
+// PurposeReset is the OTP purpose of a password reset code.
+const PurposeReset = "reset"
+
 // OTP is one emailed login code (table user_otp). Only its HMAC is stored.
 type OTP struct {
 	ID         string
@@ -57,6 +60,7 @@ const (
 	OTPResendAfter    = 60 * time.Second
 	OTPMaxAttempts    = 5
 	SetupTokenTTL     = 15 * time.Minute
+	ResetTokenTTL     = 15 * time.Minute
 	SessionTTL        = 30 * 24 * time.Hour
 	MinPasswordLength = 8
 	MaxPasswordLength = 72 // bcrypt ignores bytes past 72

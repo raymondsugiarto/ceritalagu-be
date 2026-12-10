@@ -13,6 +13,7 @@ const (
 	ReasonOTPExpired          = "otp_expired"
 	ReasonOTPTooManyAttempts  = "otp_too_many_attempts"
 	ReasonOTPSendFailed       = "otp_send_failed"
+	ReasonResetSessionExpired = "reset_session_expired"
 	ReasonSetupSessionExpired = "setup_session_expired"
 	ReasonPasswordAlreadySet  = "password_already_set"
 	ReasonPasswordTooShort    = "password_too_short"

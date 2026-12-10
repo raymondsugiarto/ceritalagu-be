@@ -60,6 +60,7 @@ var (
 	errCodeInvalid   = "Kode salah. Periksa lagi email dari kami."
 	errCodeExpired   = apperror.BadRequest("Kode sudah tidak berlaku. Minta kode baru.").WithReason(apperror.ReasonOTPExpired)
 	errSetupExpired  = apperror.Unauthorized("Sesi verifikasi sudah berakhir. Masuk lagi untuk menerima kode baru.").WithReason(apperror.ReasonSetupSessionExpired)
+	errResetExpired  = apperror.Unauthorized("Sesi atur ulang password sudah berakhir. Minta kode baru.").WithReason(apperror.ReasonResetSessionExpired)
 )
 
 // Lookup says whether email signs in with a password or an emailed code.
@@ -88,8 +89,14 @@ func (s *Service) RequestOTP(ctx context.Context, email string) (OTPSentOutput, 
 	if method == MethodPassword {
 		return OTPSentOutput{}, apperror.Conflict("Akun ini sudah punya password. Masuk dengan password.").WithReason(apperror.ReasonPasswordAlreadySet)
 	}
+	return s.sendCode(ctx, u, PurposeLogin, otpMessage)
+}
+
+// sendCode emails a fresh code for purpose to u. A code sent moments ago stays valid instead, and the
+// reply says when a new one may be requested.
+func (s *Service) sendCode(ctx context.Context, u user.User, purpose string, message func(to, code string) mail.Message) (OTPSentOutput, error) {
 	now := s.now()
-	last, err := s.repo.LatestOTP(ctx, u.Email, PurposeLogin)
+	last, err := s.repo.LatestOTP(ctx, u.Email, purpose)
 	switch {
 	case err == nil:
 		// A code was sent moments ago (double click, page reload): keep it valid and say when a new
@@ -106,12 +113,12 @@ func (s *Service) RequestOTP(ctx context.Context, email string) (OTPSentOutput, 
 	if err != nil {
 		return OTPSentOutput{}, apperror.Internal(err)
 	}
-	o := OTP{ID: uuid.NewString(), UserID: u.ID, Email: u.Email, Purpose: PurposeLogin,
-		CodeHash: s.keys.hashOTP(u.Email, PurposeLogin, code), ExpiresAt: now.Add(OTPTTL), CreatedAt: now}
+	o := OTP{ID: uuid.NewString(), UserID: u.ID, Email: u.Email, Purpose: purpose,
+		CodeHash: s.keys.hashOTP(u.Email, purpose, code), ExpiresAt: now.Add(OTPTTL), CreatedAt: now}
 	if err := s.repo.CreateOTP(ctx, o); err != nil {
 		return OTPSentOutput{}, apperror.Internal(err)
 	}
-	if err := s.mailer.Send(ctx, otpMessage(u.Email, code)); err != nil {
+	if err := s.mailer.Send(ctx, message(u.Email, code)); err != nil {
 		return OTPSentOutput{}, apperror.Unavailable("Kode belum bisa dikirim. Coba lagi sebentar lagi.", err).WithReason(apperror.ReasonOTPSendFailed)
 	}
 	return OTPSentOutput{Email: u.Email, ExpiresInSec: int(OTPTTL.Seconds()), ResendAfterSec: int(OTPResendAfter.Seconds())}, nil
@@ -121,39 +128,127 @@ func (s *Service) RequestOTP(ctx context.Context, email string) (OTPSentOutput, 
 // A code works once, for OTPTTL, and is locked after OTPMaxAttempts wrong guesses.
 func (s *Service) VerifyOTP(ctx context.Context, in VerifyOTPInput) (OTPVerifiedOutput, error) {
 	email := normalizeEmail(in.Email)
-	o, err := s.repo.LatestOTP(ctx, email, PurposeLogin)
+	userID, err := s.checkCode(ctx, email, in.Code, PurposeLogin)
+	if err != nil {
+		return OTPVerifiedOutput{}, err
+	}
+	now := s.now()
+	token := s.keys.issue(kindSetup, userID, "", now.Add(SetupTokenTTL))
+	return OTPVerifiedOutput{SetupToken: token, ExpiresInSec: int(SetupTokenTTL.Seconds())}, nil
+}
+
+// checkCode accepts the newest code for purpose once and returns the id of the account it was sent to.
+// A wrong guess counts; too many lock the code.
+func (s *Service) checkCode(ctx context.Context, email, input, purpose string) (string, error) {
+	o, err := s.repo.LatestOTP(ctx, email, purpose)
 	if errors.Is(err, ErrNotFound) {
-		return OTPVerifiedOutput{}, errCodeExpired
+		return "", errCodeExpired
 	}
 	if err != nil {
-		return OTPVerifiedOutput{}, apperror.Internal(err)
+		return "", apperror.Internal(err)
 	}
 	now := s.now()
 	if o.ConsumedAt != nil || !now.Before(o.ExpiresAt) || o.Attempts >= OTPMaxAttempts {
-		return OTPVerifiedOutput{}, errCodeExpired
+		return "", errCodeExpired
 	}
-	want := s.keys.hashOTP(email, PurposeLogin, strings.TrimSpace(in.Code))
+	want := s.keys.hashOTP(email, purpose, strings.TrimSpace(input))
 	if subtle.ConstantTimeCompare([]byte(want), []byte(o.CodeHash)) != 1 {
 		n, err := s.repo.AddOTPAttempt(ctx, o.ID, now)
 		if err != nil {
-			return OTPVerifiedOutput{}, apperror.Internal(err)
+			return "", apperror.Internal(err)
 		}
 		if n >= OTPMaxAttempts {
-			return OTPVerifiedOutput{}, apperror.BadRequest("Terlalu banyak kode salah. Minta kode baru.").WithReason(apperror.ReasonOTPTooManyAttempts)
+			return "", apperror.BadRequest("Terlalu banyak kode salah. Minta kode baru.").WithReason(apperror.ReasonOTPTooManyAttempts)
 		}
-		return OTPVerifiedOutput{}, apperror.Validation([]apperror.ErrorDetail{{Field: "code", Message: errCodeInvalid, Reason: apperror.ReasonOTPInvalid}})
+		return "", apperror.Validation([]apperror.ErrorDetail{{Field: "code", Message: errCodeInvalid, Reason: apperror.ReasonOTPInvalid}})
 	}
 	if err := s.repo.ConsumeOTP(ctx, o.ID, now); err != nil {
 		if errors.Is(err, ErrAlreadyUsed) {
-			return OTPVerifiedOutput{}, errCodeExpired
+			return "", errCodeExpired
 		}
-		return OTPVerifiedOutput{}, apperror.Internal(err)
+		return "", apperror.Internal(err)
 	}
 	if _, err := s.findActive(ctx, email); err != nil {
-		return OTPVerifiedOutput{}, err
+		return "", err
 	}
-	token := s.keys.issue(kindSetup, o.UserID, "", now.Add(SetupTokenTTL))
-	return OTPVerifiedOutput{SetupToken: token, ExpiresInSec: int(SetupTokenTTL.Seconds())}, nil
+	return o.UserID, nil
+}
+
+// RequestPasswordReset emails a reset code to a customer who already has a password. Unknown emails,
+// suspended accounts and accounts without a password get the same reply and no email, so the form
+// cannot be used to find out who is registered.
+func (s *Service) RequestPasswordReset(ctx context.Context, email string) (OTPSentOutput, error) {
+	email = normalizeEmail(email)
+	generic := OTPSentOutput{Email: email, ExpiresInSec: int(OTPTTL.Seconds()), ResendAfterSec: int(OTPResendAfter.Seconds())}
+	u, err := s.findActive(ctx, email)
+	if errors.Is(err, errNotRegistered) || errors.Is(err, errSuspended) {
+		return generic, nil
+	}
+	if err != nil {
+		return OTPSentOutput{}, err
+	}
+	method, err := s.methodOf(ctx, u.ID)
+	if err != nil {
+		return OTPSentOutput{}, err
+	}
+	if method != MethodPassword {
+		return generic, nil
+	}
+	return s.sendCode(ctx, u, PurposeReset, resetMessage)
+}
+
+// VerifyPasswordReset checks the emailed reset code and returns a token for choosing the new password.
+func (s *Service) VerifyPasswordReset(ctx context.Context, in VerifyResetInput) (ResetVerifiedOutput, error) {
+	userID, err := s.checkCode(ctx, normalizeEmail(in.Email), in.Code, PurposeReset)
+	if err != nil {
+		return ResetVerifiedOutput{}, err
+	}
+	cred, err := s.repo.CredentialByUserID(ctx, userID)
+	if errors.Is(err, ErrNotFound) {
+		return ResetVerifiedOutput{}, errCodeExpired
+	}
+	if err != nil {
+		return ResetVerifiedOutput{}, apperror.Internal(err)
+	}
+	now := s.now()
+	token := s.keys.issue(kindReset, userID, stamp(cred.PasswordHash), now.Add(ResetTokenTTL))
+	return ResetVerifiedOutput{ResetToken: token, ExpiresInSec: int(ResetTokenTTL.Seconds())}, nil
+}
+
+// ResetPassword replaces the password with the one chosen after a reset. The token works once: it is
+// tied to the password it was issued for, and every session signed in with the old password stops
+// working as well.
+func (s *Service) ResetPassword(ctx context.Context, in ResetPasswordInput) error {
+	if err := checkPassword(in.Password); err != nil {
+		return err
+	}
+	now := s.now()
+	c, err := s.keys.parse(in.ResetToken, kindReset, now)
+	if err != nil {
+		return errResetExpired.Wrap(err)
+	}
+	cred, err := s.repo.CredentialByUserID(ctx, c.Subject)
+	if errors.Is(err, ErrNotFound) || (err == nil && stamp(cred.PasswordHash) != c.Stamp) {
+		return errResetExpired
+	}
+	if err != nil {
+		return apperror.Internal(err)
+	}
+	u, err := s.users.GetByID(ctx, c.Subject)
+	if err != nil {
+		return apperror.Internal(err)
+	}
+	if u.Status == user.StatusSuspended {
+		return errSuspended
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(in.Password), bcryptCost)
+	if err != nil {
+		return apperror.Internal(fmt.Errorf("hash password: %w", err))
+	}
+	if err := s.repo.UpdatePasswordHash(ctx, u.ID, string(hash), now); err != nil {
+		return apperror.Internal(err)
+	}
+	return nil
 }
 
 // SetPassword creates the user's first credential from a setup token and signs them in.
@@ -305,6 +400,19 @@ func checkPassword(p string) error {
 		return apperror.Validation([]apperror.ErrorDetail{{Field: "password", Message: msg, Reason: reason}})
 	}
 	return nil
+}
+
+func resetMessage(to, code string) mail.Message {
+	return mail.Message{
+		To:      to,
+		Subject: "Atur ulang password Lagu Untukmu",
+		Text: "Halo!\n\n" +
+			"Kode untuk mengatur ulang password kamu: " + code + "\n\n" +
+			fmt.Sprintf("Kode ini berlaku %d menit dan hanya bisa dipakai sekali. ", int(OTPTTL.Minutes())) +
+			"Jangan berikan kode ini kepada siapa pun, termasuk yang mengaku dari tim kami.\n\n" +
+			"Kalau kamu tidak meminta atur ulang password, abaikan email ini. Password kamu tidak akan berubah.\n\n" +
+			"— Lagu Untukmu\n",
+	}
 }
 
 func otpMessage(to, code string) mail.Message {
